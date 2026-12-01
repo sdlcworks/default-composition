@@ -12,7 +12,7 @@ import { parseFacet, UndiscoveredSeeder } from "./cognition/seed.ts";
 import { loadConfig } from "./config.ts";
 import { runSupervisor } from "./main.ts";
 import { IdlenessWindow } from "./activity/idleness.ts";
-import { CommandConsumer, type CommandContext } from "./commands.ts";
+import { CommandConsumer, dispatch, type CommandContext } from "./commands.ts";
 import { TestimonyState } from "./testimony.ts";
 import { GitCredentialStore, parseCodeHostFacet } from "./code-host/credentials.ts";
 import { bindEnvironmentKey, FACET_BOX_CONTEXT, generateEnvironmentKey, openEnvelope } from "./pairing/seal.ts";
@@ -187,6 +187,8 @@ test("code-host commands replace and withdraw only the targeted Git credential",
     input, encoding: "utf8", env: { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_TERMINAL_PROMPT: "0", SDLC_CODE_HOST_PRINCIPAL: principal },
   });
+  const legacy = "!f() { printf 'username=legacy\npassword=legacy-password\n'; }; f";
+  assert.equal(git("", ["config", "--global", "--add", "credential.helper", legacy]).status, 0);
   await store.install(async args => {
     assert.equal(git("", args).status, 0);
     assert(!args.join(" ").includes("fixture-token"));
@@ -236,7 +238,11 @@ test("code-host commands replace and withdraw only the targeted Git credential",
   const fill = (principal: string, host = "github.com", protocol = "https") =>
     git(principal, ["credential", "fill"], "protocol=" + protocol + "\nhost=" + host + "\n\n");
   assert.equal((await next(command("wrong-context", github("holder", "fixture-token-wrong"), FACET_BOX_CONTEXT))).detail, "code-host-envelope-refused");
-  assert.equal((await next(command("holder-first", github("holder", "fixture-token-one")))).outcome, "accepted");
+  const initial = parseCommand(command("holder-first", github("holder", "fixture-token-one")));
+  assert.equal((await dispatch(initial, "realization", ctx)).detail, "code-host-command-lane-refused");
+  assert.equal((await next({ ...initial, principalId: "co-worker" })).detail, "code-host-principal-mismatch");
+  assert.equal(fill("holder").status, 128);
+  assert.equal((await next(command("holder-credential", github("holder", "fixture-token-one")))).outcome, "accepted");
   assert.match(fill("holder").stdout, /username=holder-github\npassword=fixture-token-one\n/);
   assert.equal(fill("co-worker").status, 128);
   assert.equal(fill("").status, 128);
@@ -258,7 +264,7 @@ test("code-host commands replace and withdraw only the targeted Git credential",
   assert.equal(testimony.snapshot(now).codeHost?.find(entry => entry.principalId === "holder")?.status, "withdrawn");
   for (const entry of await readdir(directory)) {
     const path = join(directory, entry);
-    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    assert.equal((await stat(path)).mode & 0o777, entry === "gitconfig" ? 0o644 : 0o600);
     assert.doesNotMatch(await readFile(path, "utf8"), /fixture-token-(one|two|wrong|expired)/);
   }
 });
@@ -289,7 +295,7 @@ test("a machine-user default stops serving once a different principal pairs", as
   await store.replace("holder", { host: "github", account: "holder", token: "fixture-token", expires_at: "2099-01-01T00:00:00Z" });
   await store.offerDefault("holder");
   const { SDLC_CODE_HOST_PRINCIPAL: _, ...env } = process.env;
-  const fill = () => spawnSync("git", ["-c", "credential.helper=", "-c", "credential.helper=" + helper, "credential", "fill"], {
+  const fill = () => spawnSync("git", ["-c", "credential.helper=", "-c", "include.path=" + helper, "credential", "fill"], {
     input: "protocol=https\nhost=github.com\n\n", encoding: "utf8", env: { ...env, GIT_TERMINAL_PROMPT: "0" },
   });
   assert.match(fill().stdout, /password=fixture-token/);

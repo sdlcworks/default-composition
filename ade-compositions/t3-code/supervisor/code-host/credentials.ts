@@ -65,8 +65,11 @@ export class GitCredentialStore {
     const helperPath = fileURLToPath(new URL("./helper.ts", import.meta.url));
     const command = [this.#node, "--experimental-strip-types", "--disable-warning=ExperimentalWarning", helperPath,
       this.#directory].map(shellWord).join(" ");
-    await git(["config", "--global", "--replace-all", "credential.https://github.com.helper",
-      "!SDLC_CODE_HOST_HELPER=1 " + command, "^!SDLC_CODE_HOST_HELPER=1 "]);
+    const config = join(this.#directory, "gitconfig");
+    await writeFile(config, '[credential "https://github.com"]\nhelper =\nhelper = ' + JSON.stringify("!" + command) + "\n",
+      { mode: 0o644, flag: "wx" });
+    await chmod(config, 0o644);
+    await git(["config", "--global", "--replace-all", "include.path", config, "^/run/sdlc-code-host-[^/]+/gitconfig$"]);
   }
 
   async replace(principal: string, record: CredentialRecord): Promise<void> {
@@ -84,8 +87,10 @@ export class GitCredentialStore {
   }
 
   async offerDefault(principal: string): Promise<void> {
-    if ([...this.#paired].some(paired => paired !== principal)) return;
-    await writeFile(join(this.#directory, "default"), principal, { mode: 0o644 });
+    if (this.#defaultPrincipal === principal || [...this.#paired].some(paired => paired !== principal)) return;
+    const path = join(this.#directory, "default");
+    await writeFile(path, principal, { mode: 0o644 });
+    await chmod(path, 0o644);
     this.#defaultPrincipal = principal;
   }
 
