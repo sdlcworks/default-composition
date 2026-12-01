@@ -44,9 +44,12 @@ function opening(
 function selectedRelease(world: World, machine: MachineView, policy: Policy): CompositionRelease | undefined {
   if (policy.release) {
     if (policy.release === world.composition.releaseId) return world.composition;
-    return machine.spans.find(span => span.composition.releaseId === policy.release)?.composition;
+    return machine.spans.find(span => span.composition?.releaseId === policy.release)?.composition ?? undefined;
   }
-  if (policy.upgrade === "hold") return latestSpan(machine.spans)?.composition ?? world.composition;
+  if (policy.upgrade === "hold") {
+    const latest = latestSpan(machine.spans);
+    return latest ? latest.composition ?? undefined : world.composition;
+  }
   return world.composition;
 }
 
@@ -159,8 +162,12 @@ function appendLifecycle(
         }
         actions.push({ machineKey: key, kind: "OpenAndDispatch", input: opening(key, latest, policy, composition), act, allocation });
       } else {
+        if (explicitUpgrade && !latest.composition) {
+          ack(act, refused("composition-release-unavailable"));
+          continue;
+        }
         const upgrade = world.upgradeEnabled && (explicitUpgrade || policy.upgrade === "on-wake") &&
-          !policy.release && world.composition.releaseId !== latest.composition.releaseId;
+          !policy.release && latest.composition && world.composition.releaseId !== latest.composition.releaseId;
         if (upgrade) {
           const input = opening(key, latest, policy, world.composition);
           actions.push(

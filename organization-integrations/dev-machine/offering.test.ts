@@ -185,7 +185,7 @@ const compositionSource = createCompositionSource(defaultConfiguration.compositi
 const opening = {
   requestId: "req-123",
   inputDocument: { machine_key: "machine-key", rest_horizon_seconds: 900 },
-  summoningAct: { actor: "member", kind: "arrival", observed_at: "2026-10-04T10:00:00Z" },
+  summoningAct: { actor_principal: "member", kind: "arrival", observed_instant: "2026-10-04T10:00:00Z" },
 } as const;
 
 test("derives all opening coordinates from approval and the component relationship", async () => {
@@ -197,12 +197,12 @@ test("derives all opening coordinates from approval and the component relationsh
     payload: {
       request_id: "req-123",
       organization_id: "company",
-      machine: { offering: "engineering-machine", holder: "member", worktopic: "PX-42" },
+      machine: { offering_component: "engineering-machine", holder_principal: "member", worktopic_ref: "PX-42" },
       anchor: { project: "ledger-project", branch: "trunk" },
       composition: { reference: "composition-t3-code:v2", digest: "a".repeat(64) },
       provider_relationship: "engineering-machine",
       allocation_evidence: { revision_witness: "revision-7" },
-      lifecycle: { ceiling: 7200, recovery_grade: "restartable" },
+      lifecycle: { span_ceiling_seconds: 7200, recovery_grade: "disk-only" },
       input_document: opening.inputDocument,
       summoning_act: opening.summoningAct,
     },
@@ -228,7 +228,7 @@ test("holds a predecessor pin on a successor and resolves live when the policy i
     async current() { throw new Error("live designation was read for a held pin"); },
   });
   assert.equal(held.reservationIdentity, "machine:company:member");
-  assert.deepEqual(held.payload.machine, { offering: "engineering-machine", holder: "member" });
+  assert.deepEqual(held.payload.machine, { offering_component: "engineering-machine", holder_principal: "member" });
   assert.deepEqual(held.payload.composition, { reference: "composition-t3-code:v1", digest: "b".repeat(64) });
   assert.equal(held.payload.lifecycle.continuation_of, "span-1");
 
@@ -236,7 +236,7 @@ test("holds a predecessor pin on a successor and resolves live when the policy i
     ...seat, configuration: { ...seat.configuration, composition_version_policy: "current", recovery_grade: "resumable" },
   }, { ...opening, continuation }, compositionSource);
   assert.deepEqual(current.payload.composition, { reference: "composition-t3-code:v2", digest: "a".repeat(64) });
-  assert.deepEqual(current.payload.lifecycle, { ceiling: 7200, recovery_grade: "resumable", continuation_of: "span-1" });
+  assert.deepEqual(current.payload.lifecycle, { span_ceiling_seconds: 7200, recovery_grade: "resumable", continuation_of: "span-1" });
 });
 
 test("feeds E4 the live designation's immutable artifact and refuses unresolved pins", async () => {

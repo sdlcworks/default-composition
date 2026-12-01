@@ -34,7 +34,7 @@ test("a wake or explicit upgrade opens a successor after terminal retirement is 
     await converge(fixture.ports, view);
     assert.deepEqual(fixture.calls[0], ["retire", "task-1", "upgrade"]);
     assert.equal(fixture.calls[1][0], "open");
-    assert.equal(view.machines[Object.keys(view.machines)[0]].spans[1].composition.releaseId, release.releaseId);
+    assert.equal(view.machines[Object.keys(view.machines)[0]].spans[1].composition?.releaseId, release.releaseId);
     const opening = decide(world({ upgradeEnabled: true, acts: [act(kind)] }, { spans: [interrupted()] }))
       .find(action => action.kind === "OpenAndDispatch");
     assert.equal(opening?.input.continuationOf, "task-1");

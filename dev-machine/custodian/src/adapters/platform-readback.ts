@@ -44,40 +44,48 @@ export function platformEntitlement(http: PlatformHttp, scope: OfferingScope) {
     return result;
   }
 
+  const reader = createEntitlementReader({
+    async readEntitlements(organizationId = scope.organizationId) {
+      if (organizationId !== scope.organizationId) throw new PortRefusal("entitlement-scope-invalid");
+      const result = await read();
+      const policy = result.policy;
+      return [{
+        organizationId,
+        revisionWitness: result.revision_witness,
+        approved: result.members.filter(member => member.standing === "approved").map(member => {
+          if (!policy || !member.configuration) throw new PortRefusal("entitlement-allocation-incomplete");
+          return {
+            member: member.principal_id,
+            configuration: member.configuration,
+            offering: { name: scope.componentName, configuration: policy },
+          };
+        }),
+        revokedPrincipals: result.members.filter(member => member.standing === "revoked").map(member => {
+          if (!member.allocation_observation) throw new PortRefusal("entitlement-withdrawal-unwitnessed");
+          return member.principal_id;
+        }),
+      }];
+    },
+    async readFoundingReceipts() {
+      throw new PortRefusal("anchor-underivable");
+    },
+    async projectIdFor(organizationId, projectName) {
+      if (organizationId !== scope.organizationId || projectName !== scope.projectName) {
+        throw new PortRefusal("anchor-project-coordinate-unconfigured");
+      }
+      return scope.projectId;
+    },
+    witnessHorizonSeconds: scope.witnessHorizonSeconds,
+  });
   return {
-    reader: createEntitlementReader({
-      async readEntitlements(organizationId = scope.organizationId) {
-        if (organizationId !== scope.organizationId) throw new PortRefusal("entitlement-scope-invalid");
-        const result = await read();
-        const policy = result.policy;
-        return [{
-          organizationId,
-          revisionWitness: result.revision_witness,
-          approved: result.members.filter(member => member.standing === "approved").map(member => {
-            if (!policy || !member.configuration) throw new PortRefusal("entitlement-allocation-incomplete");
-            return {
-              member: member.principal_id,
-              configuration: member.configuration,
-              offering: { name: scope.componentName, configuration: policy },
-            };
-          }),
-          revokedPrincipals: result.members.filter(member => member.standing === "revoked").map(member => {
-            if (!member.allocation_observation) throw new PortRefusal("entitlement-withdrawal-unwitnessed");
-            return member.principal_id;
-          }),
-        }];
+    reader: {
+      async approvedAllocations() {
+        return (await reader.approvedAllocations()).map(allocation => ({
+          ...allocation, machineReservation: allocation.allocationId,
+        }));
       },
-      async readFoundingReceipts() {
-        throw new PortRefusal("anchor-underivable");
-      },
-      async projectIdFor(organizationId, projectName) {
-        if (organizationId !== scope.organizationId || projectName !== scope.projectName) {
-          throw new PortRefusal("anchor-project-coordinate-unconfigured");
-        }
-        return scope.projectId;
-      },
-      witnessHorizonSeconds: scope.witnessHorizonSeconds,
-    }),
+      withdrawnPrincipals: reader.withdrawnPrincipals,
+    },
     async withdrawalEvidence(principal: string): Promise<string> {
       const { members } = await read();
       const observation = members.find(member =>

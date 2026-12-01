@@ -3,11 +3,11 @@ import { assertPortsWired } from "./adapters/unwired.ts";
 import { PAIRING_TTL_SECONDS } from "./constants.ts";
 import { commandReceiptKey, decide, keyOf, latestSpan } from "./decide.ts";
 import type {
-  Action, CustodianState, MachineIdentity, MachineView, Outcome, SpanView, World,
+  Action, Allocation, CustodianState, MachineIdentity, MachineView, Outcome, SpanView, World,
 } from "./model.ts";
 import { sha256hex } from "./names.ts";
 import { createPairingKeypair, openPairing, pairingPublicKey } from "./pairing/open.ts";
-import { PortUnwired, type Ports } from "./ports.ts";
+import { PortRefusal, PortUnwired, type Ports } from "./ports.ts";
 
 type Report = (event: string) => void;
 type SaveState = (patch: Partial<CustodianState>) => Promise<void>;
@@ -19,8 +19,10 @@ function without<T>(entries: Record<string, T>, key: string): Record<string, T> 
   return rest;
 }
 
-function identityOf({ organizationId, projectId, principalId }: MachineIdentity): MachineIdentity {
-  return { organizationId, projectId, principalId };
+function identityOf(identity: MachineIdentity, allocation?: Allocation): MachineIdentity {
+  const { organizationId, projectId, principalId } = identity;
+  const machineReservation = allocation?.machineReservation ?? identity.machineReservation;
+  return { organizationId, projectId, principalId, ...(machineReservation && { machineReservation }) };
 }
 
 export async function readWorld(
@@ -33,7 +35,14 @@ export async function readWorld(
   ]);
   const known = new Map(Object.entries(state.machines));
   const approved = new Map(allocations.map(allocation => [keyOf(allocation), allocation]));
-  for (const source of [...allocations, ...acts]) known.set(keyOf(source), identityOf(source));
+  for (const act of acts) {
+    const key = keyOf(act);
+    if (!known.has(key)) known.set(key, identityOf(act));
+  }
+  for (const allocation of allocations) {
+    const key = keyOf(allocation);
+    known.set(key, identityOf(known.get(key) ?? allocation, allocation));
+  }
 
   const readSpan = async (span: SpanView | undefined) => {
     const address = span ? await ports.runAddresses.laneAddress(span.taskId) : null;
@@ -42,7 +51,7 @@ export async function readWorld(
   };
   const entries = await Promise.all([...known].map(async ([key, identity]): Promise<[string, MachineView]> => {
     const [spans, withdrawn, retireSignals] = await Promise.all([
-      ports.tasks.listSpans(key), ports.entitlement.withdrawnPrincipals(identity), ports.custody.retireSignals(identity),
+      ports.tasks.listSpans(key, identity), ports.entitlement.withdrawnPrincipals(identity), ports.custody.retireSignals(identity),
     ]);
     const latest = latestSpan(spans);
     const [{ address, testimony }, ...priorWitnesses] = await Promise.all([
@@ -130,7 +139,13 @@ async function pairing(
     await save({ outcomes: { ...state.outcomes, [actId]: { outcome: served, acknowledged: false } } });
   } catch (error) {
     if (error instanceof PortUnwired) throw error;
-    report("custodian-pairing-delivery-interrupted");
+    if (error instanceof PortRefusal) {
+      await save({ outcomes: { ...state.outcomes, [actId]: {
+        outcome: { kind: "refused", name: error.kind }, acknowledged: false,
+      } } });
+    } else {
+      report("custodian-pairing-delivery-interrupted");
+    }
   }
   await acknowledge(ports, state, save, actId, served);
 }
@@ -141,7 +156,7 @@ async function execute(ports: Ports, world: World, save: SaveState, action: Acti
   switch (action.kind) {
     case "OpenAndDispatch": {
       if (action.upgradeFrom) {
-        const predecessor = (await ports.tasks.listSpans(key)).find(span => span.taskId === action.upgradeFrom);
+        const predecessor = (await ports.tasks.listSpans(key, action.allocation)).find(span => span.taskId === action.upgradeFrom);
         if (predecessor?.state !== "terminal") throw new Error("upgrade-awaiting-terminal-predecessor");
       }
       await ports.tasks.openAndDispatch(action.input, { allocation: action.allocation, act: action.act });
@@ -273,6 +288,14 @@ export async function converge(ports: Ports, world: World, report: Report = () =
       await execute(ports, world, save, action, report);
     } catch (error) {
       if (error instanceof PortUnwired) throw error;
+      if (error instanceof PortRefusal) {
+        if (!("act" in action) || !action.act) throw error;
+        const actId = action.act.actId;
+        const outcome = { kind: "refused", name: error.kind } as const;
+        await acknowledge(ports, world.state, save, actId, outcome, action.machineKey);
+        blocked.add(action.machineKey);
+        continue;
+      }
       if (lifecycle) blocked.add(action.machineKey);
       report("custodian-action-retry:" + action.kind);
     }

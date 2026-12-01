@@ -47,7 +47,7 @@ export type SeatedMachineAllocation = {
   anchor: Anchor;
 };
 
-type OfferingAllocation = Allocation & { offering: SeatedMachineAllocation };
+export type OfferingAllocation = Allocation & { offering: SeatedMachineAllocation };
 
 interface OfferingEntitlementReader extends EntitlementReader {
   approvedAllocations(): Promise<OfferingAllocation[]>;

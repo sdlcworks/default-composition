@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile as exec } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -105,12 +105,11 @@ test("resolves a designation and verifies its TAR meaning without forwarding the
   setDefaultCACertificates([...trust, cert]);
   t.after(() => setDefaultCACertificates(trust));
 
-  const meaning = Buffer.from(JSON.stringify({ entry_locus: "default", closure_identity: "closure-1", output_schema: {} }));
-  const archive = Buffer.alloc(2048);
-  archive.write(".sdlc-task-meaning.json");
-  archive.write(meaning.length.toString(8).padStart(11, "0"), 124);
-  archive.write("0", 156);
-  meaning.copy(archive, 512);
+  const meaning = JSON.stringify({ entry_locus: "default", closure_identity: "closure-1", output_schema: {} });
+  await writeFile(join(directory, ".sdlc-task-meaning.json"), meaning);
+  const { stdout: archive } = await execFile("tar", [
+    "--create", "--file=-", "--format=ustar", "--directory", directory, ".sdlc-task-meaning.json",
+  ], { encoding: "buffer" });
   const seen: unknown[] = [];
   const publication = createServer({ cert, key: await readFile(keyFile) }, (request, response) => {
     seen.push([request.method, request.url, request.headers.authorization]);

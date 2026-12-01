@@ -17,7 +17,7 @@ export interface CompositionSource {
   current(): Promise<CompositionRelease>;
 }
 export interface TaskCustody {
-  listSpans(machineKey: string): Promise<SpanView[]>;
+  listSpans(machineKey: string, identity?: MachineIdentity): Promise<SpanView[]>;
   openAndDispatch(input: OpenAndDispatchInput, context?: { allocation: Allocation; act: MemberAct }): Promise<SpanView>;
   suspend(taskId: string, basis: SuspensionBasis): Promise<void>;
   renewAndResume(taskId: string, demand: Demand, grantSeconds: number, act?: MemberAct): Promise<void>;

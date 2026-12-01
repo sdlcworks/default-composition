@@ -2,12 +2,13 @@ import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { BrokerHttpRegistrar } from "./adapters/broker-http.ts";
 import { FileStateStore } from "./adapters/file-state.ts";
+import { createPlatformPorts, platformConfig } from "./adapters/platform.ts";
 import { assertPortsWired, unwiredPlatformPorts, type PlatformPorts } from "./adapters/unwired.ts";
 import { S3LaneClient } from "./channel/s3-lane-client.ts";
 import { STATE_DIR_ENV, TICK_SECONDS } from "./constants.ts";
 import { converge, readWorld } from "./converge.ts";
 import type { World } from "./model.ts";
-import { PortUnwired, type Ports } from "./ports.ts";
+import { PortRefusal, PortUnwired, type Ports } from "./ports.ts";
 
 type RunOptions = Pick<World, "upgradeEnabled" | "brokerAddress" | "brokerMachineDomain"> & {
   signal?: AbortSignal;
@@ -22,7 +23,7 @@ export async function runCustodian(ports: Ports, {
     try {
       await converge(ports, await readWorld(ports, options), report);
     } catch (error) {
-      if (error instanceof PortUnwired) throw error;
+      if (error instanceof PortUnwired || error instanceof PortRefusal) throw error;
       report("custodian-tick-retry");
     }
     try {
@@ -34,8 +35,11 @@ export async function runCustodian(ports: Ports, {
 }
 
 export async function main(
-  env: NodeJS.ProcessEnv = process.env, platform: PlatformPorts = unwiredPlatformPorts(),
+  env: NodeJS.ProcessEnv = process.env, platform?: PlatformPorts,
 ): Promise<void> {
+  platform ??= env.CUSTODIAN_PLATFORM_URL === undefined
+    ? unwiredPlatformPorts()
+    : createPlatformPorts(platformConfig(env));
   assertPortsWired(platform);
   const adminUrl = env.BROKER_ADMIN_URL;
   const adminToken = env.BROKER_ADMIN_TOKEN;
@@ -55,7 +59,7 @@ export async function main(
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error: unknown) => {
-    console.error(error instanceof PortUnwired ? error.message : "custodian-startup-refused");
+    console.error(error instanceof PortUnwired || error instanceof PortRefusal ? error.message : "custodian-startup-refused");
     process.exitCode = 1;
   });
 }

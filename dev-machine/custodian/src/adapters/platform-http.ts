@@ -20,6 +20,9 @@ export class PlatformHttp {
         parsed.pathname !== "/" || parsed.search || parsed.hash) {
       throw new PortRefusal("platform-url-invalid");
     }
+    if (parsed.protocol === "http:" && !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) {
+      throw new PortRefusal("platform-url-insecure");
+    }
     if (!bearer || /[^!-~]/.test(bearer)) throw new PortRefusal("platform-bearer-invalid");
     this.origin = parsed.origin;
     this.authorization = "Bearer " + bearer;

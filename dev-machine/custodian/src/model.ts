@@ -2,7 +2,7 @@ import type { Command, SupervisorTestimony, Tokens } from "../../../ade-composit
 import type { MachineRegistration } from "../../access-broker/src/machines.ts";
 import type { CONFIDENTIAL_INPUT_COGNITION } from "./constants.ts";
 
-export type MachineIdentity = { organizationId: string; projectId: string; principalId: string };
+export type MachineIdentity = { organizationId: string; projectId: string; principalId: string; machineReservation?: string };
 export type Allocation = MachineIdentity & {
   allocationId: string;
   projectName: string;
@@ -29,7 +29,7 @@ export type SpanView = {
   state: "reserved" | "dispatched" | "provisioning" | "executing" | "suspended" | "disrupted" | "terminal";
   terminalClass: string | null;
   horizonRemainingSeconds: number | null;
-  composition: CompositionRelease;
+  composition: CompositionRelease | null;
   executingSince: string | null;
 };
 export type LaneAddress = { bucket: string; runPrefix: string };
