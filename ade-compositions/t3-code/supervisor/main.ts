@@ -1,0 +1,268 @@
+import type { KeyObject } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { IdlenessWindow } from "./activity/idleness.ts";
+import { observeTerminal } from "./activity/terminal.ts";
+import type { SupervisorChannel } from "./channel/lane.ts";
+import { createS3Channel } from "./channel/s3-lane.ts";
+import { UnavailableConsumption, type ConsumptionReader } from "./cognition/consumption.ts";
+import { UndiscoveredSeeder, type ProviderInstanceSeeder } from "./cognition/seed.ts";
+import { CommandConsumer, dispatch, type CommandContext } from "./commands.ts";
+import { CALLBACK_TARGET_DIR, COMMAND_POLL_MILLISECONDS, loadConfig, STATE_DIR, type SupervisorConfig } from "./config.ts";
+import { mintPairing } from "./pairing/mint.ts";
+import { bindEnvironmentKey, generateEnvironmentKey } from "./pairing/seal.ts";
+import type { Signal } from "./protocol.ts";
+import { startCallbackRelay } from "./relay/callback.ts";
+import { readOrchestration } from "./t3/orchestration.ts";
+import {
+  configureAndStart, ensureInstalled, findUser, privateAddress, region, runAsUser,
+  runExecutable, runExecutableBytes, runT3, stopService,
+} from "./t3/service.ts";
+import { TestimonyState } from "./testimony.ts";
+
+const SIGTERM_GRACE_MILLISECONDS = 30_000;
+
+type SupervisorDependencies = {
+  bootId: string;
+  environmentKey: { publicKey: string; privateKey: KeyObject };
+  channel: SupervisorChannel;
+  seeder: ProviderInstanceSeeder;
+  consumption: ConsumptionReader;
+  install: () => Promise<void>;
+  address: () => Promise<string>;
+  serve: (host: string) => Promise<void>;
+  stopService: () => Promise<void>;
+  startRelay: (host: string) => Promise<() => Promise<void>>;
+  readOrchestration: (host: string, now: number) => Promise<Signal>;
+  observeTerminal: (now: number) => Promise<Signal>;
+  mint: CommandContext["mint"];
+  sync: () => Promise<void>;
+  startCancel: (graceMilliseconds: number) => void;
+  now: () => number;
+  wait: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+  signal?: AbortSignal;
+  report: (reason: string) => void;
+};
+
+export async function runSupervisor(config: SupervisorConfig, deps: SupervisorDependencies): Promise<void> {
+  const { channel, now, wait, signal } = deps;
+  const testimony = new TestimonyState(deps.bootId, config.t3Version, deps.environmentKey.publicKey);
+  const idleness = new IdlenessWindow(config.restHorizonSeconds, config.activityPollSeconds);
+  const inbox = new CommandConsumer();
+  let host: string | null = null;
+  let closeRelay: (() => Promise<void>) | undefined;
+  let installed = false;
+  let paused = false;
+  let cancelling = false;
+  let lastSignature: string | undefined;
+  let lastReportedAt = -Infinity;
+  let nextSample = -Infinity;
+
+  const publish = async (force = true): Promise<void> => {
+    const time = now();
+    const signature = testimony.signature();
+    if (!force && signature === lastSignature && time >= lastReportedAt &&
+        time - lastReportedAt < config.heartbeatSeconds * 1000) return;
+    await channel.writeTestimony(testimony.snapshot(time));
+    lastSignature = signature;
+    lastReportedAt = time;
+  };
+
+  const establish = async (): Promise<void> => {
+    try {
+      if (!installed) {
+        await deps.install();
+        installed = true;
+      }
+      const address = await deps.address();
+      if (address !== host || testimony.readiness.state !== "ready") {
+        await deps.serve(address);
+        if (address !== host || !closeRelay) {
+          const close = await deps.startRelay(address);
+          await closeRelay?.();
+          closeRelay = close;
+        }
+        host = address;
+        testimony.readiness = {
+          ...testimony.readiness, state: "ready", listen: { host, adePort: config.adePort, relayPort: config.relayPort },
+        };
+        idleness.setReady(true);
+      }
+    } catch (error) {
+      testimony.readiness = { ...testimony.readiness, state: "degraded", listen: null };
+      idleness.setReady(false);
+      testimony.clearActivity();
+      throw error;
+    }
+  };
+
+  const ctx: CommandContext = {
+    testimony, idleness, seeder: deps.seeder, now, privateKey: deps.environmentKey.privateKey,
+    setPaused(next) {
+      const previous = paused;
+      paused = next;
+      return previous;
+    },
+    sync: deps.sync, writeTestimony: publish,
+    resume: async () => { await establish(); nextSample = -Infinity; },
+    startCancel(graceMilliseconds) {
+      if (!cancelling) deps.startCancel(graceMilliseconds);
+      cancelling = true;
+    },
+    stopService: deps.stopService,
+    mint: deps.mint,
+    writePairingObject: (commandId, body) => channel.writePairingObject(commandId, body),
+  };
+
+  const publishWithRetry = async (until?: AbortSignal): Promise<void> => {
+    while (!until?.aborted) {
+      try {
+        await publish();
+        return;
+      } catch {
+        deps.report("testimony-unavailable");
+        await wait(COMMAND_POLL_MILLISECONDS, until);
+      }
+    }
+  };
+
+  const sample = async (address: string): Promise<void> => {
+    const observationTime = now();
+    const [orchestration, terminal] = await Promise.all([
+      deps.readOrchestration(address, observationTime), deps.observeTerminal(observationTime),
+    ]);
+    testimony.activity = { orchestration, terminal, ...idleness.observe(observationTime, orchestration, terminal) };
+    testimony.restElection = idleness.election(observationTime);
+    const instanceIds = testimony.cognition.instances.filter(instance => instance.status === "configured").map(instance => instance.instanceId);
+    const usage = await deps.consumption.read(instanceIds).catch(() => ({ observability: "unavailable" as const, byInstance: {} }));
+    testimony.recordConsumption(usage, observationTime);
+    nextSample = observationTime + config.activityPollSeconds * 1000;
+  };
+
+  try {
+    await publishWithRetry(signal);
+    if (!signal?.aborted) {
+      try {
+        await establish();
+      } catch {
+        deps.report("ade-start-unavailable");
+      }
+      try {
+        await publish(false);
+      } catch {
+        deps.report("testimony-unavailable");
+      }
+    }
+
+    while (!cancelling) {
+      if (signal?.aborted) {
+        const ack = await dispatch({
+          version: 1, commandId: "signal-sigterm", kind: "cancel", graceMilliseconds: SIGTERM_GRACE_MILLISECONDS,
+        }, "realization", ctx);
+        testimony.acknowledge(ack);
+        break;
+      }
+      try {
+        const deliveries = await channel.readCommands(inbox.afterSequence);
+        for (const delivery of deliveries) {
+          if (signal?.aborted) break;
+          await inbox.consume(delivery, ctx);
+          if (cancelling) break;
+        }
+      } catch {
+        deps.report("commands-unavailable");
+      }
+      if (cancelling) break;
+      if (signal?.aborted) continue;
+      if (!paused && host !== null && testimony.readiness.state === "ready" && now() >= nextSample) {
+        await sample(host);
+      }
+      try {
+        await publish(false);
+      } catch {
+        deps.report("testimony-unavailable");
+      }
+      await wait(COMMAND_POLL_MILLISECONDS, signal);
+    }
+
+    await publishWithRetry();
+  } finally {
+    await closeRelay?.();
+  }
+}
+
+async function main(): Promise<void> {
+  const config = loadConfig(process.env, path => readFileSync(path, "utf8"));
+  const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  const user = findUser(config.devboxUser);
+  if (!user.uid) throw new Error("supervisor-user-privileged");
+  const environmentKey = generateEnvironmentKey();
+  await bindEnvironmentKey(STATE_DIR, process.env.SDLC_TASK_RUN_ID ?? "", environmentKey.publicKey);
+
+  const termination = new AbortController();
+  let deadline: NodeJS.Timeout | undefined;
+  const startCancel = (grace: number): void => { deadline ??= setTimeout(() => process.exit(0), grace); };
+  const term = (): void => { startCancel(SIGTERM_GRACE_MILLISECONDS); termination.abort(); };
+  process.once("SIGTERM", term);
+  const wait = async (ms: number, signal?: AbortSignal): Promise<void> => {
+    await delay(ms, undefined, { signal }).catch((error: unknown) => {
+      if (!signal?.aborted) throw error;
+    });
+  };
+  const report = (reason: string): void => { process.stderr.write("ade-supervisor " + reason + "\n"); };
+  try {
+    let awsRegion: string | undefined;
+    while (!awsRegion && !termination.signal.aborted) {
+      try {
+        awsRegion = await region(fetch);
+      } catch {
+        report("carriage-region-unavailable");
+        await wait(COMMAND_POLL_MILLISECONDS, termination.signal);
+      }
+    }
+    if (!awsRegion) return;
+    await runSupervisor(config, {
+      bootId, environmentKey, channel: createS3Channel(config, awsRegion),
+      seeder: new UndiscoveredSeeder(), consumption: new UnavailableConsumption(),
+      install: () => ensureInstalled(config, user, { run: runExecutable }),
+      address: () => privateAddress(fetch),
+      serve: host => configureAndStart(config, user, host, { run: runExecutable, fetch }),
+      stopService: () => stopService(config, user, runExecutable),
+      async startRelay(host) {
+        const server = await startCallbackRelay({
+          host, port: config.relayPort, targetUid: user.uid,
+          targetDir: user.name === "devbox" && user.home === "/home/devbox" ? CALLBACK_TARGET_DIR : join(user.home, ".sdlc/conveyed-callbacks"),
+        });
+        server.on("error", () => report("callback-relay-unavailable"));
+        return () => new Promise((resolve, reject) => {
+          server.close(error => error ? reject(error) : resolve());
+          server.closeAllConnections();
+        });
+      },
+      readOrchestration: (host, now) => readOrchestration({ host, port: config.adePort, fetch, runT3: args => runT3(config, user, runExecutable, args) }, now),
+      observeTerminal: now => observeTerminal({
+        bootId,
+        async listClients(uid, socket) {
+          const list = await runAsUser(config, findUser(uid), runExecutable, "/usr/bin/tmux", ["-S", socket, "list-clients", "-F", "#{client_activity}"]);
+          return list.trim() ? list.trim().split("\n").map(line => Number(line) * 1000) : [];
+        },
+      }, now),
+      mint: (ttl, label) => mintPairing(ttl, label, args => runT3(config, user, runExecutableBytes, args)),
+      sync: async () => { await runExecutable(config.binSync, [], 30_000); },
+      startCancel, now: Date.now, wait, signal: termination.signal, report,
+    });
+  } finally {
+    clearTimeout(deadline);
+    process.removeListener("SIGTERM", term);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void main().catch((error: unknown) => {
+    const reason = error instanceof Error && error.message === "environment-key-conflict" ? error.message : "startup-failed";
+    process.stderr.write("ade-supervisor " + reason + "\n");
+    process.exitCode = 1;
+  });
+}

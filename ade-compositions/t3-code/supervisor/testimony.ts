@@ -1,0 +1,99 @@
+import type { ProviderInstance } from "./cognition/seed.ts";
+import type { ConsumptionReader } from "./cognition/consumption.ts";
+import { newestAcknowledgements, parseTestimony, type Acknowledgement, type Signal, type SupervisorTestimony } from "./protocol.ts";
+
+type Status = Pick<SupervisorTestimony, "readiness" | "activity" | "restElection" | "pairing" | "cognition" | "acknowledgements">;
+
+function unavailable(reason: string): Signal {
+  return { state: "unknown", reason, lastActivityAt: null };
+}
+
+export class TestimonyState {
+  readonly #bootId: string;
+  readonly #environmentPublicKey: string;
+  #sequence = 0;
+  readiness: Status["readiness"];
+  activity: Status["activity"] = {
+    orchestration: unavailable("t3-unavailable"), terminal: unavailable("terminal-unavailable"),
+    whole: "unknown", idleSince: null,
+  };
+  restElection: Status["restElection"] = null;
+  pairing: Status["pairing"] = [];
+  cognition: Status["cognition"] = { observability: "unavailable", instances: [] };
+  acknowledgements: Status["acknowledgements"] = [];
+
+  constructor(bootId: string, t3Version: string, environmentPublicKey: string) {
+    this.#bootId = bootId;
+    this.#environmentPublicKey = environmentPublicKey;
+    this.readiness = { state: "starting", ade: { kind: "t3-code", version: t3Version }, listen: null };
+  }
+
+  clearActivity(): void {
+    this.activity = {
+      orchestration: unavailable("t3-unavailable"), terminal: unavailable("terminal-unavailable"),
+      whole: "unknown", idleSince: null,
+    };
+    this.restElection = null;
+  }
+
+  acknowledge(ack: Acknowledgement): void {
+    this.acknowledgements = newestAcknowledgements([...this.acknowledgements, ack]);
+  }
+
+  recordInstances(instances: readonly ProviderInstance[]): void {
+    for (const { providerKey, instanceId, status, detail } of instances) {
+      const previous = this.cognition.instances.find(instance => instance.providerKey === providerKey);
+      const consumption = status === "configured" && previous?.instanceId === instanceId ? previous.consumption : null;
+      this.cognition.instances = [
+        ...this.cognition.instances.filter(instance => instance.providerKey !== providerKey),
+        { providerKey, instanceId, status, detail, consumption },
+      ];
+    }
+  }
+
+  retireInstance(providerKey: string, instanceId: string): void {
+    const previous = this.cognition.instances.find(instance => instance.providerKey === providerKey);
+    this.cognition.instances = [
+      ...this.cognition.instances.filter(instance => instance.providerKey !== providerKey),
+      { providerKey, instanceId, status: "retired", detail: null, consumption: previous?.consumption ?? null },
+    ];
+  }
+
+  recordConsumption(result: Awaited<ReturnType<ConsumptionReader["read"]>>, nowMs: number): void {
+    this.cognition.observability = result.observability;
+    for (const instance of this.cognition.instances) {
+      if (instance.status !== "configured") continue;
+      const usage = Object.hasOwn(result.byInstance, instance.instanceId) ? result.byInstance[instance.instanceId] : undefined;
+      instance.consumption = usage && result.observability !== "unavailable" ? {
+        requests: usage.requests,
+        tokens: usage.tokens,
+        since: instance.consumption?.since ?? new Date(nowMs).toISOString(),
+      } : null;
+    }
+  }
+
+  #status(): Status {
+    return {
+      readiness: this.readiness,
+      activity: this.activity,
+      restElection: this.restElection,
+      pairing: this.pairing,
+      cognition: this.cognition,
+      acknowledgements: this.acknowledgements,
+    };
+  }
+
+  signature(): string {
+    return JSON.stringify(this.#status());
+  }
+
+  snapshot(nowMs: number): SupervisorTestimony {
+    const sequence = this.#sequence + 1;
+    const testimony = parseTestimony({
+      version: 1, sequence, reportedAt: new Date(nowMs).toISOString(), bootId: this.#bootId,
+      environmentPublicKey: this.#environmentPublicKey, ...structuredClone(this.#status()),
+    }, this.#sequence);
+    this.#sequence = sequence;
+    return testimony;
+  }
+}

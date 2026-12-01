@@ -112,3 +112,5 @@ export function loadConfig(env: Record<string, string | undefined>, readFile: (p
     binSync: absolute(env.SUPERVISOR_BIN_SYNC, "SUPERVISOR_BIN_SYNC"),
   };
 }
+
+export { parseFacet, type FacetSet } from "./cognition/seed.ts";

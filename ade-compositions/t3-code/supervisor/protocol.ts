@@ -12,7 +12,8 @@ export type Lane = typeof SUPERVISOR_LANES[number];
 export type CommandKind = typeof SUPERVISOR_COMMAND_KINDS[number];
 type CommandIdentity = { version: 1; commandId: string };
 export type Command = CommandIdentity & (
-  | { kind: "pause" | "cancel"; graceMilliseconds: number }
+  | { kind: "pause"; graceMilliseconds: number }
+  | { kind: "cancel"; graceMilliseconds: number }
   | { kind: "resume" }
   | { kind: "pairing-mint"; recipientPublicKey: string; ttlSeconds: number; label: string }
   | { kind: "retire-provider-instance"; providerKey: string }

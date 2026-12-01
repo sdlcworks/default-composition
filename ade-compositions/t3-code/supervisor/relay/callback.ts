@@ -71,7 +71,7 @@ async function relay(request: IncomingMessage, response: ServerResponse, options
     const forwarded = await (options.fetch ?? fetch)(url, {
       method: "GET", redirect: "manual", signal: AbortSignal.timeout(8000),
     });
-    await forwarded.body?.cancel();
+    await forwarded.body?.cancel().catch(() => {});
   } catch {
     return reply(response, 502, "callback-listener-unavailable");
   }

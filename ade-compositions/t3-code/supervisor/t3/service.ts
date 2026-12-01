@@ -5,22 +5,37 @@ import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { SupervisorConfig } from "../config.ts";
+import { isRecord } from "../protocol.ts";
 
 export const IMDS_ORIGIN = "http://169.254.169.254";
 export const READINESS_TIMEOUT_SECONDS = 120;
 const HOST_PATH = "/usr/local/bin:/usr/bin:/bin";
 const exec = promisify(execFile);
 
-export type Runner = (file: string, args: string[], timeout?: number) => Promise<string>;
+export type Runner<Output = string> = (file: string, args: string[], timeout?: number) => Promise<Output>;
 export type DevboxUser = { name: string; home: string; uid: number };
 type ServiceDependencies = { run: Runner; fetch: typeof fetch };
 
-export const runExecutable: Runner = async (file, args, timeout = 8000) => {
+export const runExecutableBytes: Runner<Buffer> = async (file, args, timeout = 8000) => {
   try {
-    const { stdout } = await exec(file, args, { env: { PATH: HOST_PATH }, timeout, maxBuffer: 65536 });
+    const { stdout, stderr } = await exec(file, args, { env: { PATH: HOST_PATH }, encoding: "buffer", timeout, maxBuffer: 65536 });
+    stderr.fill(0);
     return stdout;
-  } catch {
+  } catch (error) {
+    if (isRecord(error)) {
+      if (Buffer.isBuffer(error.stdout)) error.stdout.fill(0);
+      if (Buffer.isBuffer(error.stderr)) error.stderr.fill(0);
+    }
     throw new Error("supervisor-executable-failed");
+  }
+};
+
+export const runExecutable: Runner = async (file, args, timeout) => {
+  const stdout = await runExecutableBytes(file, args, timeout);
+  try {
+    return stdout.toString("utf8");
+  } finally {
+    stdout.fill(0);
   }
 };
 
@@ -35,14 +50,14 @@ export function findUser(identity: string | number): DevboxUser {
   throw new Error("supervisor-user-unavailable");
 }
 
-export function runAsUser(
+export function runAsUser<Output>(
   config: Pick<SupervisorConfig, "binRunuser">,
   user: DevboxUser,
-  run: Runner,
+  run: Runner<Output>,
   file: string,
   args: string[],
   timeout?: number,
-): Promise<string> {
+): Promise<Output> {
   const runtime = "/run/user/" + user.uid;
   return run(config.binRunuser, [
     "-u", user.name, "--", "/usr/bin/env", "-i", "HOME=" + user.home, "USER=" + user.name,
@@ -55,7 +70,7 @@ function versionsDir(user: DevboxUser): string {
   return join(user.home, ".t3/runtime/versions");
 }
 
-export function runT3(config: SupervisorConfig, user: DevboxUser, run: Runner, args: string[], timeout?: number): Promise<string> {
+export function runT3<Output>(config: SupervisorConfig, user: DevboxUser, run: Runner<Output>, args: string[], timeout?: number): Promise<Output> {
   return runAsUser(config, user, run, join(versionsDir(user), config.t3Version, "t3"), args, timeout);
 }
 
