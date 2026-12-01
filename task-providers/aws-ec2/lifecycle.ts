@@ -306,7 +306,7 @@ export function createRetire(dependencies: AwsEc2Dependencies) {
           if (!/NotFound|InvalidVolume\.NotFound/.test(code)) return account(context, { outcome: classifyAwsError("DeleteVolume", "mutation", error) });
         }
       }
-      if (context.runState.attachedVolumeOwnership === "external" && context.runState.attachedVolumeId) {
+      if ((context.runState.attachedVolumeOwnership === "external" || context.runState.attachedVolumeOwnership === "keyed") && context.runState.attachedVolumeId) {
         const volume = await dependencies.ec2.send(new DescribeVolumesCommand({ VolumeIds: [context.runState.attachedVolumeId] }));
         if (volume.Volumes?.[0]?.State !== "available") return account(context, { outcome: taskProviderRefusal("ec2-existing-volume-not-detached", nativeJSON(volume)) });
       }

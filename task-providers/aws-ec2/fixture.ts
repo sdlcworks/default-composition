@@ -139,6 +139,7 @@ export function validAwsEc2Configuration(
       awsCliPath: "/usr/bin/aws",
       tarPath: "/usr/bin/tar",
       workspaceRoot: "/var/lib/sdlc-task",
+      dataMountPath: "/var/lib/sdlc-data",
       pathDirectories: ["/usr/bin", "/bin"],
     },
   };
@@ -210,7 +211,9 @@ export async function runLifecycleFixtureChecks(): Promise<void> {
     if (map(state, state === "stopped") !== expected[index]) throw new Error(`state-map:${state}`);
   });
   const credentials = { kind: "static", accessKeyId: "fixture-access", secretAccessKey: "fixture-secret", sessionToken: "fixture-session" };
-  const serialized = JSON.stringify({ configuration: validAwsEc2Configuration(), states, ownership: ["none", "run", "external"] });
+  const configuration = privateNetworkConfiguration(validAwsEc2Configuration(keyedVolumeFixture));
+  configuration.lifecycle.supervisorLane = { mode: "supervisor-lane", ackTimeoutMilliseconds: 50 };
+  const serialized = JSON.stringify({ configuration, states, ownership: ["none", "run", "external", "keyed"] });
   for (const scalar of [credentials.accessKeyId, credentials.secretAccessKey, credentials.sessionToken])
     if (serialized.includes(scalar)) throw new Error("credential-leak");
 }
@@ -284,6 +287,12 @@ function scenarioConfiguration(
   } as unknown as AwsEc2Configuration;
 }
 
+const persistentVolumeKey = "scenario-machine";
+const scenarioInputDocument = (id: string, configuration: AwsEc2Configuration | ScenarioBinding) => ({
+  scenario: id,
+  ...((configuration as AwsEc2Configuration).attachedVolume.mode === "persistent-keyed" ? { machineKey: persistentVolumeKey } : {}),
+});
+
 function demand(
   id: string,
   step: string,
@@ -319,7 +328,7 @@ function demand(
       },
     },
     realization: artifact("built-realization"),
-    inputDocument: { scenario: id },
+    inputDocument: scenarioInputDocument(id, configuration),
     configuration,
     credentials,
     allocationState:
@@ -554,7 +563,7 @@ const groupsXml = `<DescribeSecurityGroupsResponse xmlns="http://ec2.amazonaws.c
 const profileXml = `<GetInstanceProfileResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><GetInstanceProfileResult><InstanceProfile><Path>/</Path><InstanceProfileName>task</InstanceProfileName><InstanceProfileId>AIPASCENARIO</InstanceProfileId><Arn>${profile.InstanceProfile.Arn}</Arn><CreateDate>2026-01-01T00:00:00Z</CreateDate><Roles></Roles></InstanceProfile></GetInstanceProfileResult><ResponseMetadata><RequestId>request-profile</RequestId></ResponseMetadata></GetInstanceProfileResponse>`;
 const volumeXml = (inUse: boolean) => `<DescribeVolumesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>request-volumes</requestId><volumeSet><item><volumeId>vol-0123456789abcdef0</volumeId><availabilityZone>us-east-1a</availabilityZone><status>${inUse ? "in-use" : "available"}</status><attachmentSet>${inUse ? "<item><instanceId>i-other</instanceId><device>/dev/sdf</device><status>attached</status></item>" : ""}</attachmentSet></item></volumeSet></DescribeVolumesResponse>`;
 
-function signedQuery(operation: string, body: Record<string, string>, service = "ec2") {
+function signedQuery<T extends Record<string, unknown>>(operation: string, body: T, service = "ec2") {
   return {
     operation,
     method: "POST",
@@ -735,7 +744,7 @@ const deliveryDocumentDerived = (id: string, configuration: AwsEc2Configuration 
       archiveSha256: awsEc2ScenarioTaskContent.archiveSha256,
       treeSha256: awsEc2ScenarioTaskContent.treeSha256,
     }),
-    inputDocument: literal({ scenario: `ec2-${id}` }),
+    inputDocument: literal(scenarioInputDocument(`ec2-${id}`, configuration)),
     maximumOutputBytes: literal(1_048_576),
     runnerSha256: { kind: "binding", binding: artifact("linux-amd64-runner-sha256") },
     bucket: literal("task-evidence"),
@@ -788,6 +797,7 @@ function s3PutRequest(
 
 const instanceId = "i-0123456789abcdef0";
 const rootVolumeId = "vol-root0123456789ab";
+const keyedVolumeId = "vol-0123456789abcdef1";
 const createdVolumeId = "vol-created0123456789";
 const clientToken = (id: string) => sha256(`sdlc-task-ec2-v1\0scenario-ec2-${id}`);
 const launchTags = (id: string, configuration: AwsEc2Configuration | ScenarioBinding) => [
@@ -865,13 +875,13 @@ function runInstancesRequest(id: string, configuration: AwsEc2Configuration | Sc
   return signedQuery("RunInstances", body as Record<string, string>);
 }
 const describeRequest = () => signedQuery("DescribeInstances", { Action: "DescribeInstances", Version: "2016-11-15", "InstanceId.1": instanceId });
-const attachRequest = () => signedQuery("AttachVolume", { Action: "AttachVolume", Version: "2016-11-15", Device: "/dev/sdf", InstanceId: instanceId, VolumeId: "vol-0123456789abcdef0" });
+const attachRequest = (volumeId = "vol-0123456789abcdef0") => signedQuery("AttachVolume", { Action: "AttachVolume", Version: "2016-11-15", Device: "/dev/sdf", InstanceId: instanceId, VolumeId: volumeId });
 
 function launchAccount(
   id: string,
   configuration: AwsEc2Configuration | ScenarioBinding,
   attachedVolumeId: string | null,
-  ownership: "none" | "run" | "external",
+  ownership: "none" | "run" | "external" | "keyed",
   step = "02-launch",
   previousStep = "01-provision-allocations",
 ) {
@@ -899,8 +909,15 @@ function launchAccount(
 }
 
 function executableLaunch(id: string, attachedVolume: AwsEc2Configuration["attachedVolume"], configuration = scenarioConfiguration(attachedVolume)): ProviderScenarioDescriptor {
-  const attachedVolumeId = attachedVolume.mode === "create-per-run" ? createdVolumeId : attachedVolume.mode === "existing" ? attachedVolume.volumeId : null;
-  const ownership = attachedVolume.mode === "create-per-run" ? "run" : attachedVolume.mode === "existing" ? "external" : "none";
+  const attachedVolumeId = attachedVolume.mode === "create-per-run" ? createdVolumeId
+    : attachedVolume.mode === "existing" ? attachedVolume.volumeId
+    : attachedVolume.mode === "persistent-keyed" ? keyedVolumeId
+    : null;
+  const ownership = attachedVolume.mode === "create-per-run" ? "run"
+    : attachedVolume.mode === "existing" ? "external"
+    : attachedVolume.mode === "persistent-keyed" ? "keyed"
+    : "none";
+  const requiresAttach = attachedVolume.mode === "existing" || attachedVolume.mode === "persistent-keyed";
   const puts = [
     s3PutRequest(id, configuration, "task/archive", { kind: "task-archive" }),
     s3PutRequest(id, configuration, "runner/task-runner", { kind: "runner-file", binding: "linux-amd64-runner-path" }),
@@ -912,8 +929,8 @@ function executableLaunch(id: string, attachedVolume: AwsEc2Configuration["attac
   const script = [
     ...puts.map(() => ({ request: {}, response: xml(""), externalEffect: {} })),
     { request: {}, response: xml(runInstancesXml(id, configuration, attachedVolumeId)), externalEffect: {} },
-    { request: {}, response: xml(describeInstancesXml(id, configuration, attachedVolumeId)), externalEffect: {} },
-    ...(attachedVolume.mode === "existing" ? [{ request: {}, response: xml(`<AttachVolumeResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>request-attach</requestId><volumeId>${attachedVolume.volumeId}</volumeId><instanceId>${instanceId}</instanceId><device>${attachedVolume.deviceName}</device><status>attaching</status></AttachVolumeResponse>`), externalEffect: {} }] : []),
+    { request: {}, response: xml(describeInstancesXml(id, configuration, attachedVolume.mode === "persistent-keyed" ? null : attachedVolumeId)), externalEffect: {} },
+    ...(requiresAttach ? [{ request: {}, response: xml(`<AttachVolumeResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>request-attach</requestId><volumeId>${attachedVolumeId}</volumeId><instanceId>${instanceId}</instanceId><device>${attachedVolume.deviceName}</device><status>attaching</status></AttachVolumeResponse>`), externalEffect: {} }] : []),
     { request: {}, response: xml(describeInstancesXml(id, configuration, attachedVolumeId)), externalEffect: {} },
     { request: {}, response: xml(""), externalEffect: {} },
   ];
@@ -925,7 +942,7 @@ function executableLaunch(id: string, attachedVolume: AwsEc2Configuration["attac
     step: "02-launch",
     demand: demand(`ec2-${id}`, "02-launch", "launch", configuration, "01-provision-allocations"),
     expectedAccount: launchAccount(id, configuration, attachedVolumeId, ownership),
-    expectedWorld: { requests: [...qualificationRequests, ...(attachedVolume.mode === "existing" ? [signedQuery("DescribeVolumes", { Action: "DescribeVolumes", Version: "2016-11-15", "VolumeId.1": attachedVolume.volumeId })] : []), ...puts, runInstancesRequest(id, configuration), describeRequest(), ...(attachedVolume.mode === "existing" ? [attachRequest()] : []), describeRequest(), launchReady], effects: { ec2: {}, iam: {}, s3: {} }, environmentCount: 1 },
+    expectedWorld: { requests: [...qualificationRequests, ...(attachedVolume.mode === "existing" ? [signedQuery("DescribeVolumes", { Action: "DescribeVolumes", Version: "2016-11-15", "VolumeId.1": attachedVolume.volumeId })] : []), ...puts, runInstancesRequest(id, configuration), describeRequest(), ...(requiresAttach ? [attachRequest(attachedVolumeId!)] : []), describeRequest(), launchReady], effects: { ec2: {}, iam: {}, s3: {} }, environmentCount: 1 },
   }));
   return document(base);
 }
@@ -1427,6 +1444,89 @@ function executablePrivatePublicIpRefusal() {
   return base;
 }
 
+const keyedVolumeFixture = {
+  mode: "persistent-keyed",
+  deviceName: "/dev/sdf",
+  volumeType: "gp3",
+  sizeGiB: 40,
+  iops: null,
+  throughputMiBps: null,
+  encrypted: true,
+  kmsKeyId: null,
+  keyInputPointer: "/machineKey",
+  deleteOnRetire: false,
+} as const;
+const persistentKeyDigest = sha256(`sdlc-persistent-volume-v1\0${persistentVolumeKey}`);
+
+function keyedVolumeRequests(configuration: AwsEc2Configuration) {
+  const relationship = expected(configurationDigestDerived(configuration));
+  return {
+    describe: signedQuery("DescribeVolumes", {
+      Action: "DescribeVolumes", Version: "2016-11-15",
+      "Filter.1.Name": "tag:sdlc:persistent-key", "Filter.1.Value.1": persistentKeyDigest,
+      "Filter.2.Name": "tag:sdlc:relationship-digest", "Filter.2.Value.1": relationship,
+    }),
+    create: signedQuery("CreateVolume", {
+      Action: "CreateVolume", Version: "2016-11-15", Size: "40", VolumeType: "gp3", Encrypted: "true",
+      AvailabilityZone: "us-east-1a", ClientToken: sha256(`create\0${persistentKeyDigest}`),
+      "TagSpecification.1.ResourceType": "volume",
+      "TagSpecification.1.Tag.1.Key": "sdlc:persistent-key", "TagSpecification.1.Tag.1.Value": persistentKeyDigest,
+      "TagSpecification.1.Tag.2.Key": "sdlc:relationship-digest", "TagSpecification.1.Tag.2.Value": relationship,
+    }),
+  };
+}
+
+function executableKeyedLaunch(kind: "create" | "reuse" | "in-use", id = `launch-persistent-keyed-${kind}`) {
+  const configuration = scenarioConfiguration(keyedVolumeFixture);
+  const base = executableLaunch(id, keyedVolumeFixture, configuration);
+  const prior = base.acts[0]!;
+  const launch = base.acts[1]!;
+  const { describe, create } = keyedVolumeRequests(configuration);
+  const describing = prior.expectedWorld.requests.length;
+  const inUseXml = volumeAvailableXml(keyedVolumeId).replace("<status>available</status>", "<status>in-use</status>");
+  const describeXml = kind === "reuse" ? volumeAvailableXml(keyedVolumeId)
+    : kind === "in-use" ? inUseXml
+    : '<DescribeVolumesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>request-volumes</requestId><volumeSet></volumeSet></DescribeVolumesResponse>';
+  const responses = [
+    xml(describeXml),
+    ...(kind === "create" ? [
+      xml(`<CreateVolumeResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>request-create</requestId><volumeId>${keyedVolumeId}</volumeId><availabilityZone>us-east-1a</availabilityZone><status>creating</status></CreateVolumeResponse>`),
+      xml(volumeAvailableXml(keyedVolumeId)),
+    ] : []),
+  ].map((response) => document({ request: {}, response, externalEffect: {} }));
+  if (kind === "in-use") {
+    base.world.script.splice(describing, Infinity, ...responses);
+    launch.expectedWorld = document({ ...prior.expectedWorld, requests: [...prior.expectedWorld.requests, describe] });
+    launch.expectedAccount = document({
+      ...expectedAccount(base.id, launch.step, "launch", "refusal:ec2-persistent-volume-in-use", configuration, prior.step),
+      outcome: {
+        kind: "refusal", name: "ec2-persistent-volume-in-use",
+        detail: { Volumes: [{ VolumeId: keyedVolumeId, State: "in-use", AvailabilityZone: "us-east-1a" }], $metadata: responseMetadata },
+      },
+    });
+  } else {
+    base.world.script.splice(describing, 0, ...responses);
+    launch.expectedWorld.requests.splice(describing, 0, ...document([
+      describe,
+      ...(kind === "create" ? [create, describeVolumeRequest(keyedVolumeId)] : []),
+    ]));
+  }
+  return { base, configuration };
+}
+
+function executableKeyedRetire() {
+  const id = "retire-persistent-keyed-retained";
+  const { base, configuration } = executableKeyedLaunch("reuse", id);
+  appendLifecycleAct(base, configuration, "retire", [
+    xml(describeInstancesXml(id, configuration, keyedVolumeId)), xml(terminateXml),
+    xml(describeInstancesXml(id, configuration, keyedVolumeId, "terminated")), xml(volumeAvailableXml(keyedVolumeId)),
+  ], [describeRequest(), terminateRequest(), describeRequest(), describeVolumeRequest(keyedVolumeId)], {
+    runState: { ...launchAccount(id, configuration, keyedVolumeId, "keyed").runState, lastProviderState: "terminated" },
+    providerTestimony: { kind: "witnessed", standing: "terminal", observedAt, native: witnessedNative(id, configuration, keyedVolumeId, "terminated") },
+  });
+  return base;
+}
+
 export const awsEc2ScenarioCatalogue: ProviderScenarioDescriptor[] = [
   qualification("qualification-success", "success"),
   qualification("qualification-root-unencrypted", "root-unencrypted"),
@@ -1460,4 +1560,8 @@ export const awsEc2ScenarioCatalogue: ProviderScenarioDescriptor[] = [
   executablePrivateQualification("group-not-permitted"),
   executablePrivateLaunch(),
   executablePrivatePublicIpRefusal(),
+  executableKeyedLaunch("create").base,
+  executableKeyedLaunch("reuse").base,
+  executableKeyedLaunch("in-use").base,
+  executableKeyedRetire(),
 ];

@@ -54,9 +54,24 @@ const createVolume = z
   })
   .superRefine(validVolumeShape);
 
+const persistentVolume = z
+  .strictObject({
+    mode: z.literal("persistent-keyed"),
+    deviceName: nonempty,
+    ...volumeFields,
+    keyInputPointer: z.string().regex(/^\/[A-Za-z0-9_]+$/),
+    deleteOnRetire: z.literal(false),
+  })
+  .superRefine((value, context) => {
+    validVolumeShape(value, context);
+    if (!value.encrypted)
+      context.addIssue({ code: "custom", message: "ec2-persistent-volume-requires-encryption" });
+  });
+
 export const AwsEc2AttachedVolumeSchema = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("none") }),
   createVolume,
+  persistentVolume,
   z.strictObject({
     mode: z.literal("existing"),
     volumeId: nonempty,
@@ -117,6 +132,7 @@ export const AwsEc2ConfigurationSchema = z
       awsCliPath: absoluteCleanPath,
       tarPath: absoluteCleanPath,
       workspaceRoot: absoluteCleanPath,
+      dataMountPath: absoluteCleanPath,
       pathDirectories: z.tuple([absoluteCleanPath], absoluteCleanPath),
     }),
   })
@@ -193,7 +209,7 @@ export const AwsEc2RunStateSchema = z.strictObject({
   instanceId: nonempty,
   rootVolumeId: nonempty,
   attachedVolumeId: nonempty.nullable(),
-  attachedVolumeOwnership: z.enum(["none", "run", "external"]),
+  attachedVolumeOwnership: z.enum(["none", "run", "external", "keyed"]),
   carriage: AwsRunCarriageStateSchema,
   launchAssociationDigest: digest,
   lastProviderState: z.enum([

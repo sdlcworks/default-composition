@@ -1,8 +1,11 @@
 import {
   AttachVolumeCommand,
+  CreateVolumeCommand,
   DescribeInstancesCommand,
+  DescribeVolumesCommand,
   RunInstancesCommand,
   type RunInstancesCommandInput,
+  type Volume,
 } from "@aws-sdk/client-ec2";
 import {
   taskProviderLostAnswer,
@@ -29,7 +32,7 @@ import type { AwsEc2AllocationState, AwsEc2Configuration, AwsEc2Credentials, Aws
 type Context = TaskRealizationContext<AwsEc2Configuration, AwsEc2Credentials, AwsEc2AllocationState, AwsEc2RunState>;
 const protectedTagKeys = ["sdlc:run-digest", "sdlc:configuration-digest", "sdlc:archive-sha256", "sdlc:tree-sha256", "sdlc:client-token"];
 
-function ebsShape(volume: AwsEc2Configuration["rootVolume"] | Extract<AwsEc2Configuration["attachedVolume"], { mode: "create-per-run" }>) {
+function ebsShape(volume: AwsEc2Configuration["rootVolume"] | Extract<AwsEc2Configuration["attachedVolume"], { mode: "create-per-run" | "persistent-keyed" }>) {
   return {
     VolumeType: volume.volumeType,
     VolumeSize: volume.sizeGiB,
@@ -98,12 +101,70 @@ function exactInstance(instance: any, input: RunInstancesCommandInput, allocatio
   return instance && instance.ImageId === input.ImageId && instance.InstanceType === input.InstanceType && instance.SubnetId === allocation.network.subnetId && instance.IamInstanceProfile?.Arn === allocation.instanceProfileArn && instance.HibernationOptions?.Configured === true && protectedTagKeys.every((key) => tags[key] === expectedTags[key]);
 }
 
+async function persistentVolumeId(
+  dependencies: AwsEc2Dependencies,
+  context: Context,
+  volume: Extract<AwsEc2Configuration["attachedVolume"], { mode: "persistent-keyed" }>,
+): Promise<string> {
+  const keyName = volume.keyInputPointer.slice(1);
+  const document = context.inputDocument;
+  const key = typeof document === "object" && document !== null && Object.hasOwn(document, keyName)
+    ? (document as Record<string, unknown>)[keyName]
+    : null;
+  if (typeof key !== "string" || key.length === 0)
+    throw taskProviderRefusal("ec2-persistent-key-missing", null);
+
+  const keyDigest = sha256(`sdlc-persistent-volume-v1\0${key}`);
+  const allocation = context.allocationState!;
+  const zone = allocation.network.availabilityZone;
+  const tags = [
+    { Key: "sdlc:persistent-key", Value: keyDigest },
+    { Key: "sdlc:relationship-digest", Value: allocation.configurationDigest },
+  ];
+  const described = await dependencies.ec2.send(new DescribeVolumesCommand({
+    Filters: tags.map(({ Key, Value }) => ({ Name: `tag:${Key}`, Values: [Value] })),
+  }));
+  const volumes: Volume[] = described.Volumes ?? [];
+  if (volumes.length > 1 || described.NextToken)
+    throw taskProviderRefusal("ec2-persistent-volume-ambiguous", awsNativeJSON(described));
+  const existing = volumes[0];
+  if (existing) {
+    if (existing.State !== "available")
+      throw taskProviderRefusal("ec2-persistent-volume-in-use", awsNativeJSON(described));
+    if (existing.AvailabilityZone !== zone)
+      throw taskProviderRefusal("ec2-persistent-volume-zone-mismatch", awsNativeJSON(described));
+    if (!existing.VolumeId) throw taskProviderLostAnswer("DescribeVolumes", null);
+    return existing.VolumeId;
+  }
+
+  const { VolumeSize, ...shape } = ebsShape(volume);
+  const created: Volume = await dependencies.ec2.send(new CreateVolumeCommand({
+    ...shape, Size: VolumeSize, AvailabilityZone: zone,
+    ClientToken: sha256(`create\0${keyDigest}`),
+    TagSpecifications: [{ ResourceType: "volume", Tags: tags }],
+  }));
+  const volumeId = created.VolumeId;
+  if (!volumeId) throw taskProviderLostAnswer("CreateVolume", null);
+  let state = created.State;
+  while (state === "creating") {
+    await dependencies.sleep(context.configuration.lifecycle.providerPollMilliseconds);
+    const result = await dependencies.ec2.send(new DescribeVolumesCommand({ VolumeIds: [volumeId] }));
+    state = result.Volumes?.[0]?.State;
+  }
+  if (state !== "available") throw taskProviderLostAnswer("CreateVolume", { volumeId });
+  return volumeId;
+}
+
 export function createLaunch(dependencies: AwsEc2Dependencies) {
   return async (context: Context): Promise<TaskEnactmentAccount<AwsEc2AllocationState, AwsEc2RunState>> => {
     const base = { version: 1 as const, actIdentity: context.actIdentity, runId: context.runId, allocationState: context.allocationState, runState: context.runState, providerTestimony: { kind: "silent" as const }, environmentStatus: context.environmentStatus, retention: null };
     if (!context.allocationState)
       return { ...base, outcome: taskProviderRefusal("ec2-allocation-state-required", null) };
     try {
+      const volume = context.configuration.attachedVolume;
+      const keyedVolume = volume.mode === "persistent-keyed"
+        ? context.runState?.attachedVolumeId ?? await persistentVolumeId(dependencies, context, volume)
+        : null;
       const runner = selectRunner(context.configuration.machine.architecture, context.runners);
       let carriage = context.runState?.carriage;
       if (!carriage) {
@@ -160,6 +221,11 @@ export function createLaunch(dependencies: AwsEc2Dependencies) {
         attachedVolumeId = volumeId;
         ownership = "external";
         await dependencies.ec2.send(new AttachVolumeCommand({ InstanceId: instanceId, VolumeId: volumeId, Device: existingVolume.deviceName }));
+      } else if (volume.mode === "persistent-keyed" && keyedVolume !== null) {
+        attachedVolumeId = keyedVolume;
+        ownership = "keyed";
+        if (!instance.BlockDeviceMappings?.some((mapping: any) => mapping.DeviceName === volume.deviceName && mapping.Ebs?.VolumeId === keyedVolume))
+          await dependencies.ec2.send(new AttachVolumeCommand({ InstanceId: instanceId, VolumeId: keyedVolume, Device: volume.deviceName }));
       } else if (context.configuration.attachedVolume.mode === "create-per-run") {
         const createdVolume = context.configuration.attachedVolume;
         attachedVolumeId = instance.BlockDeviceMappings?.find((mapping: any) => mapping.DeviceName === createdVolume.deviceName)?.Ebs?.VolumeId ?? null;

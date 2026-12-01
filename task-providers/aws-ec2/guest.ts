@@ -67,6 +67,19 @@ export function awsCloudInitProgram(
   const workspace = q(guest.workspaceRoot);
   const bucket = q(configuration.statusCarriage.bucket);
   const prefix = q(runPrefix);
+  const mountData = configuration.attachedVolume.mode === "persistent-keyed" ? `
+volume_id=$(${q(guest.nodePath)} -e 'const id=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).attachedVolumeId;if(!/^vol-[0-9a-f]+$/.test(id))process.exit(1);process.stdout.write(id.replace("-",""))' ${workspace}/launch-ready.json)
+device="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$volume_id"
+while [ ! -b "$device" ]; do sleep 1; done
+if blkid -p "$device" >/dev/null; then
+  :
+else
+  result=$?
+  [ "$result" -eq 2 ] || exit "$result"
+  mkfs.ext4 -L sdlc-data "$device"
+fi
+install -d ${q(guest.dataMountPath)}
+mount "$device" ${q(guest.dataMountPath)}` : "";
   return `#!${guest.shellPath}
 set -euo pipefail
 export PATH=${q(guest.pathDirectories.join(":"))}
@@ -77,7 +90,7 @@ ${guest.awsCliPath} s3 cp s3://${bucket}/${prefix}/guest/carriage.mjs ${workspac
 ${guest.awsCliPath} s3 cp s3://${bucket}/${prefix}/delivery.json ${workspace}/delivery.json
 ${guest.nodePath} -e 'const fs=require("fs"),crypto=require("crypto"),p=process.argv[1],d=process.argv[2];if(crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex")!==d)process.exit(1)' ${workspace}/task.archive __ARCHIVE_SHA256__
 ${guest.tarPath} -tzf ${workspace}/task.archive | while IFS= read -r member; do case "$member" in /*|../*|*/../*|*/..) exit 1;; esac; done
-while ! ${guest.awsCliPath} s3 cp s3://${bucket}/${prefix}/launch-ready.json ${workspace}/launch-ready.json; do sleep 1; done
+while ! ${guest.awsCliPath} s3 cp s3://${bucket}/${prefix}/launch-ready.json ${workspace}/launch-ready.json; do sleep 1; done${mountData}
 chmod 0700 ${workspace}/task-runner
 SDLC_DELIVERY=${workspace}/delivery.json ${guest.nodePath} ${workspace}/carriage.mjs
 `;
