@@ -65,17 +65,30 @@ test("registration is exact and only accepts private IPv4 addresses and TCP port
   }
 });
 
-test("registration replacement can change the entitled member only across epochs", () => {
+test("registration revisions order the full tuple and preserve reservation identity", () => {
   const registry = new MachineRegistry();
   registry.put(registration);
   registry.put({ ...registration, standing: "resting" });
   assert.equal(registry.get("alpha")?.standing, "resting");
-  assert.throws(() => registry.put({ ...registration, memberPrincipalId: "second" }), /registration-member-changed-within-epoch/);
-  assert.equal(registry.get("alpha")?.memberPrincipalId, "member-private");
-  registry.put({ ...registration, epoch: "epoch-2", memberPrincipalId: "second" });
-  assert.equal(registry.get("alpha")?.memberPrincipalId, "second");
+  const shared = parseRegistration({ ...registration, epoch: 2, admittedPrincipalIds: ["member-private", "second"] });
+  registry.put(shared);
+  registry.put(parseRegistration({ ...shared, admittedPrincipalIds: ["second", "member-private"] }));
+  assert.throws(() => registry.put({ ...shared, epoch: 1 }), /registration-epoch-stale/);
+  assert.throws(() => registry.put(registration), /registration-epoch-stale/);
+  assert.throws(() => registry.put({ ...shared, private: { ...shared.private, adePort: 3005 } }), /registration-epoch-conflict/);
+  assert.throws(() => registry.put({ ...shared, epoch: 3, memberPrincipalId: "second" }), /registration-reservation-changed/);
+  assert.throws(() => registry.put({ ...shared, epoch: 3, organizationId: "second" }), /registration-reservation-changed/);
+  assert.deepEqual(registry.get("alpha")?.admittedPrincipalIds, ["member-private", "second"]);
   registry.delete("alpha");
   assert.equal(registry.get("alpha"), undefined);
+  assert.throws(() => registry.put(shared), /registration-epoch-stale/);
+  registry.put({ ...shared, epoch: 3 });
+});
+
+test("an explicit admission set contains the holder and has unique principals", () => {
+  for (const admittedPrincipalIds of [null, [], ["second"], ["member-private", "member-private"], ["member-private", " "]]) {
+    assert.throws(() => parseRegistration({ ...registration, epoch: 1, admittedPrincipalIds }), /registration-invalid/);
+  }
 });
 
 test("the admin listener authenticates reads and mutations and lists only names and standings", async (t) => {

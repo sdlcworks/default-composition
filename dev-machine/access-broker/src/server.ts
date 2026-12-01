@@ -1,7 +1,7 @@
 import { createServer, STATUS_CODES, type IncomingMessage, type OutgoingHttpHeaders, type Server } from "node:http";
 import type { BrokerConfig } from "./config.ts";
 import { BROKER_CALLBACK_PATH, BROKER_HANDOFF_PATH, CALLBACK_RELAY_PATH, MACHINE_NAME_PATTERN, OAUTH_STATE_BYTES } from "./constants.ts";
-import type { MachineRegistry, MachineRegistration } from "./machines.ts";
+import { admitsPrincipal, type MachineRegistry, type MachineRegistration } from "./machines.ts";
 import { PlatformUnavailable } from "./oauth.ts";
 import { createPkce, randomToken } from "./pkce.ts";
 import { resolvePrincipal } from "./principal.ts";
@@ -123,25 +123,25 @@ export function createPublicServer(
       const ticket = !upgrade && req.method === "GET" ? uniqueParam(destination.query, "ticket") : undefined;
       const id = ticket ? handoffs.consume(ticket, machineName, now()) : undefined;
       const session = sessions.get(id, machineName);
-      if (registered.standing === "retired" && session?.principalId !== registered.memberPrincipalId) return NOT_FOUND;
+      if (registered.standing === "retired" && !admitsPrincipal(registered, session?.principalId)) return NOT_FOUND;
       return session ? redirect("/", sessionCookie(session.id)) : EXPIRED;
     }
 
     const session = sessions.get(sessionIdFromCookie(req.headers.cookie), machineName);
-    if (registered.standing === "retired" && session?.principalId !== registered.memberPrincipalId) {
+    if (registered.standing === "retired" && !admitsPrincipal(registered, session?.principalId)) {
       return NOT_FOUND;
     }
     const previousCredentials = session && [session.accessToken, session.refreshToken];
     const admitted = session && await sessions.renewIfDue(session, now());
     const registration = machines.get(machineName);
     if (!registration) return NOT_FOUND;
-    if (registration.standing === "retired" && (!admitted || session.principalId !== registration.memberPrincipalId)) {
+    if (registration.standing === "retired" && (!admitted || !admitsPrincipal(registration, session.principalId))) {
       return NOT_FOUND;
     }
     if (!admitted) {
       return !upgrade && (req.method === "GET" || req.method === "HEAD") ? signIn(machineName, destination.raw) : UNAUTHORIZED;
     }
-    if (session.principalId !== registration.memberPrincipalId) return WRONG_MEMBER;
+    if (!admitsPrincipal(registration, session.principalId)) return WRONG_MEMBER;
 
     const conveyance = redirect(config.consoleMachineUrl.replaceAll("{machineName}", machineName));
     if (registration.standing !== "running") return conveyance;

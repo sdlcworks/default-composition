@@ -101,3 +101,23 @@ test("only the configured front can supply the forwarded host and protocol", asy
   assert.equal(trusted.adeRequests[0].headers["x-forwarded-host"], "alpha.machine.example.test");
   assert.equal(trusted.adeRequests[0].headers["x-forwarded-proto"], "https");
 });
+
+test("co-workers use their own edge sessions and lose broker admission at their next request", async t => {
+  const broker = await brokerFixture(t);
+  const holder = await broker.signIn();
+  broker.platform.behavior.principal = "co-worker";
+  const coWorker = await broker.signIn();
+  assert.notEqual(coWorker.cookie, holder.cookie);
+  assert.equal((await broker.machine("/private", { cookie: coWorker.paired })).status, 403);
+
+  broker.machines.put({
+    ...broker.registration, epoch: 1, admittedPrincipalIds: [broker.registration.memberPrincipalId, "co-worker"],
+  });
+  assert.equal((await broker.machine("/private", { cookie: coWorker.cookie })).body, "ade-pairing-required");
+  assert.equal((await broker.machine("/private", { cookie: coWorker.paired })).status, 200);
+  assert.equal((await broker.machine("/private", { cookie: holder.paired })).status, 200);
+
+  broker.machines.put({ ...broker.registration, epoch: 2 });
+  assert.equal((await broker.machine("/private", { cookie: coWorker.paired })).status, 403);
+  assert.equal((await broker.machine("/private", { cookie: holder.paired })).status, 200);
+});

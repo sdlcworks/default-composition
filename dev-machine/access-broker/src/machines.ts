@@ -16,7 +16,8 @@ export type MachineRegistration = {
   machineName: string;
   organizationId: string;
   memberPrincipalId: string;
-  epoch: string;
+  admittedPrincipalIds?: readonly string[];
+  epoch: number | string;
   standing: typeof STANDINGS[number];
   private: { host: string; adePort: number; relayPort: number };
 };
@@ -41,15 +42,26 @@ function validStanding(value: unknown): value is MachineRegistration["standing"]
 }
 
 export function parseRegistration(value: unknown): MachineRegistration {
+  const fields = ["version", "machineName", "organizationId", "memberPrincipalId", "epoch", "standing", "private"];
+  if (typeof value === "object" && value !== null && Object.hasOwn(value, "admittedPrincipalIds")) {
+    fields.push("admittedPrincipalIds");
+  }
   if (
-    !exactKeys(value, ["version", "machineName", "organizationId", "memberPrincipalId", "epoch", "standing", "private"])
+    !exactKeys(value, fields)
     || value.version !== 1
     || typeof value.machineName !== "string" || !MACHINE_NAME_PATTERN.test(value.machineName)
-    || !id(value.organizationId) || !id(value.memberPrincipalId) || !id(value.epoch)
+    || !id(value.organizationId) || !id(value.memberPrincipalId)
+    || !(id(value.epoch) || (typeof value.epoch === "number" && Number.isSafeInteger(value.epoch) && value.epoch > 0))
     || !validStanding(value.standing)
     || !exactKeys(value.private, ["host", "adePort", "relayPort"])
     || !validPort(value.private.adePort) || !validPort(value.private.relayPort)
   ) {
+    throw new RegistrationError("registration-invalid");
+  }
+  const admitted = value.admittedPrincipalIds;
+  if (Object.hasOwn(value, "admittedPrincipalIds") &&
+      (!Array.isArray(admitted) || !admitted.every(id) || !admitted.includes(value.memberPrincipalId) ||
+       new Set(admitted).size !== admitted.length)) {
     throw new RegistrationError("registration-invalid");
   }
   const { host, adePort, relayPort } = value.private;
@@ -61,33 +73,67 @@ export function parseRegistration(value: unknown): MachineRegistration {
     machineName: value.machineName,
     organizationId: value.organizationId,
     memberPrincipalId: value.memberPrincipalId,
+    ...(Array.isArray(admitted) && { admittedPrincipalIds: [...admitted].sort() }),
     epoch: value.epoch,
     standing: value.standing,
     private: { host, adePort, relayPort },
   };
 }
 
+export function admitsPrincipal(registration: MachineRegistration, principalId: string | undefined): boolean {
+  return principalId !== undefined &&
+    (registration.admittedPrincipalIds?.includes(principalId) ?? principalId === registration.memberPrincipalId);
+}
+
+function compareEpochs(next: MachineRegistration["epoch"], previous: MachineRegistration["epoch"]): number {
+  if (next === previous) return 0;
+  if (typeof next === "number") return typeof previous === "number" ? next - previous : 1;
+  if (typeof previous === "number") return -1;
+  const legacy = /^(.*?)(\d+)$/;
+  const candidate = legacy.exec(next);
+  const current = legacy.exec(previous);
+  return candidate && current && candidate[1] === current[1] && BigInt(candidate[2]) > BigInt(current[2]) ? 1 : -1;
+}
+
 export class MachineRegistry {
-  private readonly machines = new Map<string, MachineRegistration>();
+  private readonly machines = new Map<string, { registration: MachineRegistration; removed: boolean }>();
 
   put(registration: MachineRegistration): void {
-    const previous = this.machines.get(registration.machineName);
-    if (previous && previous.epoch === registration.epoch && previous.memberPrincipalId !== registration.memberPrincipalId) {
-      throw new RegistrationError("registration-member-changed-within-epoch");
+    const entry = this.machines.get(registration.machineName);
+    if (entry) {
+      const previous = entry.registration;
+      if (previous.memberPrincipalId !== registration.memberPrincipalId || previous.organizationId !== registration.organizationId) {
+        throw new RegistrationError("registration-reservation-changed");
+      }
+      const order = compareEpochs(registration.epoch, previous.epoch);
+      if (order < 0 || (order === 0 && entry.removed)) throw new RegistrationError("registration-epoch-stale");
+      if (order === 0) {
+        const admitted = registration.admittedPrincipalIds ?? [registration.memberPrincipalId];
+        const prior = previous.admittedPrincipalIds ?? [previous.memberPrincipalId];
+        const admissionChanged = admitted.length !== prior.length || admitted.some(principal => !prior.includes(principal));
+        const routeChanged = registration.standing !== previous.standing || registration.private.host !== previous.private.host ||
+          registration.private.adePort !== previous.private.adePort || registration.private.relayPort !== previous.private.relayPort;
+        if (admissionChanged || (typeof registration.epoch === "number" && routeChanged)) {
+          throw new RegistrationError("registration-epoch-conflict");
+        }
+      }
     }
-    this.machines.set(registration.machineName, registration);
+    this.machines.set(registration.machineName, { registration, removed: false });
   }
 
   get(machineName: string): MachineRegistration | undefined {
-    return this.machines.get(machineName);
+    const entry = this.machines.get(machineName);
+    return entry?.removed === false ? entry.registration : undefined;
   }
 
   delete(machineName: string): void {
-    this.machines.delete(machineName);
+    const entry = this.machines.get(machineName);
+    if (entry) entry.removed = true;
   }
 
   list(): Array<Pick<MachineRegistration, "machineName" | "standing">> {
-    return Array.from(this.machines.values(), ({ machineName, standing }) => ({ machineName, standing }));
+    return Array.from(this.machines.values()).flatMap(({ registration: { machineName, standing }, removed }) =>
+      removed ? [] : [{ machineName, standing }]);
   }
 }
 
