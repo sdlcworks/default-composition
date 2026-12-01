@@ -12,18 +12,20 @@ const hash = "1".repeat(64);
 const sums = `${hash}  ${archive("x64")}\n${"2".repeat(64)}  ${archive("arm64")}\n`;
 const base = `https://github.com/pingdotgg/t3code/releases/download/v${version}/`;
 
-function fixture(checksums = sums): typeof fetch {
+function fixture(checksums = sums, listed = true): typeof fetch {
+  const stable = {
+    tag_name: `v${version}`, draft: false, prerelease: false,
+    assets: [archive("x64"), archive("arm64"), "SHA256SUMS"].map(name => ({
+      name, browser_download_url: base + name, digest: "sha256:" + "0".repeat(64),
+    })),
+  };
   return async (url, init) => {
     if (String(url).startsWith("https://api.github.com/")) {
+      if (String(url).endsWith("/tags/v" + version)) return Response.json(stable);
       return Response.json([
         { tag_name: "v0.1.16", draft: false, prerelease: true },
         { tag_name: "v0.1.15", draft: true, prerelease: false },
-        {
-          tag_name: `v${version}`, draft: false, prerelease: false,
-          assets: [archive("x64"), archive("arm64"), "SHA256SUMS"].map(name => ({
-            name, browser_download_url: base + name, digest: "sha256:" + "0".repeat(64),
-          })),
-        },
+        ...(listed ? [stable] : []),
       ]);
     }
     assert.equal(url, base + "SHA256SUMS");
@@ -54,9 +56,9 @@ test("checks a written exact pin and detects a changed digest", async () => {
   const dir = await mkdtemp(join(tmpdir(), "t3-pin-test-"));
   try {
     const out = join(dir, "pin.json");
-    await run(["--version", version, "--out", out], { fetch: fixture() });
+    await run(["--version", version, "--out", out], { fetch: fixture(sums, false) });
     const before = await readFile(out, "utf8");
-    await run(["--check", "--out", out], { fetch: fixture() });
+    await run(["--check", "--out", out], { fetch: fixture(sums, false) });
     await assert.rejects(run(["--check", "--out", out], { fetch: fixture(sums.replace(hash, "3".repeat(64))) }), {
       message: "pin-digest-mismatch:x86_64-linux",
     });

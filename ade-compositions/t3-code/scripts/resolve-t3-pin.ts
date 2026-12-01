@@ -4,11 +4,12 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-export const RELEASES_API = "https://api.github.com/repos/pingdotgg/t3code/releases?per_page=60";
+const REPOSITORY = "pingdotgg/t3code";
+const RELEASES_ENDPOINT = `https://api.github.com/repos/${REPOSITORY}/releases`;
+export const RELEASES_API = RELEASES_ENDPOINT + "?per_page=60";
 export const CHANNEL_STABLE = "stable";
 export const SHA256SUMS = "SHA256SUMS";
 export const PIN_SCHEMA_KEYS = ["designated", "channel", "repository", "tag", "version", "resolvedAt", "assets"];
-const REPOSITORY = "pingdotgg/t3code";
 const VERSION = /^\d+\.\d+\.\d+$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const ARCHIVES = { "x86_64-linux": "x64", "aarch64-linux": "arm64" } as const;
@@ -35,9 +36,12 @@ export async function resolvePin({
   if (requestedVersion !== undefined && !VERSION.test(requestedVersion)) throw new Error("pin-version-invalid");
   const headers = new Headers({ accept: "application/vnd.github+json" });
   if (token) headers.set("authorization", "Bearer " + token);
-  const response = await request(RELEASES_API, { headers, redirect: "error" });
-  if (!response.ok) throw new Error("pin-release-list-failed:" + response.status);
-  const releases = await response.json() as Release[];
+  const endpoint = requestedVersion === undefined ? RELEASES_API : RELEASES_ENDPOINT + "/tags/v" + requestedVersion;
+  const response = await request(endpoint, { headers, redirect: "error" });
+  if (requestedVersion !== undefined && response.status === 404) throw new Error("pin-release-not-found");
+  if (!response.ok) throw new Error("pin-release-fetch-failed:" + response.status);
+  const result: unknown = await response.json();
+  const releases = (requestedVersion === undefined ? result : [result]) as Release[];
   if (!Array.isArray(releases)) throw new Error("pin-release-list-invalid");
   const release = releases.find(item => item?.draft === false && item.prerelease === false &&
     (requestedVersion === undefined || item.tag_name === "v" + requestedVersion));
