@@ -1,17 +1,41 @@
 # T3 Code ADE composition
 
-The default app runs the resident supervisor. At publication, run
-`node --experimental-strip-types scripts/resolve-t3-pin.ts` from this directory
-and commit the resulting `t3-pin.json` with the composition. Use `--version` to
-select an exact stable release and `--check` to compare its published checksums
-with the committed pin. The app exits with a named refusal until a release is
-pinned.
+The flake's default app runs the resident supervisor. To change the T3 Code
+release, run the pin resolver from this directory and commit the resulting
+`t3-pin.json` with the composition.
+
+```sh
+node --experimental-strip-types scripts/resolve-t3-pin.ts --version X.Y.Z
+node --experimental-strip-types scripts/resolve-t3-pin.ts --check
+```
 
 Run `sh scripts/check-composition.sh` to check the task definition and app
 selector through Nix evaluation. Adjust the CPU, memory and disk values in
 `flake.nix` and `expected-sdlcTask.json` together when the operator sets the
 machine shape. The platform translates these task constraints into the EC2
 realization's constraints.
+
+## Build the composition package
+
+From the repository root, run the bundler with Node 22, Nix and GNU tar.
+
+```sh
+flock /tmp/heavy.lock nice -n 10 nix develop -f shell.nix --command /bin/bash --noprofile --norc -c \
+  'node --experimental-strip-types ade-compositions/t3-code/scripts/build-composition.ts --out /absolute/output/directory'
+```
+
+The command prints the absolute paths and SHA-256 digests for both archives.
+The `.tar.gz` contains `composition-manifest.json` and the program tree.
+The QA composition reader takes the raw `.tar` with the bound task meaning.
+For QA publication, upload the file at `platform_archive_path` as the
+`portable` artifact and use `platform_archive_sha256` as its
+`archive_sha256` attestation.
+
+Both archives bind the same `tree_sha256` over `flake.nix`, `flake.lock`,
+`t3-pin.json` and the published supervisor files. The package version is the
+pinned release followed by the package revision, such as `0.1.13-r1`.
+Increment the revision when publishing changed package contents for the
+same T3 Code release.
 
 ## Machine image and network prerequisites
 
