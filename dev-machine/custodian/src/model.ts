@@ -77,6 +77,7 @@ export type PairingDemand = {
   commandId: string;
   privateKeyPkcs8B64: string;
   laneTaskId: string;
+  sessionRefDigest: string;
   startedAt: number;
   sent?: boolean;
 };

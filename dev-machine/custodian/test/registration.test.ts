@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseRegistration } from "../../access-broker/src/machines.ts";
+import { BrokerHttpRegistrar } from "../src/adapters/broker-http.ts";
 import { converge } from "../src/converge.ts";
 import { REGISTRATION_RETAIN_SECONDS } from "../src/constants.ts";
 import { at, fakes, key, listen, now, span, testimony, world } from "./fakes.ts";
@@ -56,4 +57,34 @@ test("waking without an address is only published as presence and terminal regis
   await converge(fixture.ports, view);
   assert.deepEqual(fixture.registrations.map(item => item.standing), ["retired"]);
   assert.deepEqual(fixture.calls, [["remove", fixture.registrations[0].machineName]]);
+});
+
+test("the bearer admin adapter republishes after broker restart and retries a failed registration", async () => {
+  const view = world({}, { spans: [span("executing")], testimony: testimony() });
+  const fixture = fakes(view);
+  const registered = new Map<string, unknown>();
+  const reports: string[] = [];
+  let available = false;
+  const request: typeof fetch = async (url, options) => {
+    assert.equal(new Headers(options?.headers).get("authorization"), "Bearer admin-fixture");
+    assert.match(String(url), /^http:\/\/broker\.invalid\/registrations\/m-[a-z2-7]+$/);
+    if (!available) return new Response(null, { status: 503 });
+    const name = new URL(String(url)).pathname.split("/").at(-1)!;
+    if (options?.method === "PUT") registered.set(name, parseRegistration(JSON.parse(String(options.body))));
+    else if (options?.method === "DELETE") registered.delete(name);
+    return new Response(null, { status: 204 });
+  };
+  fixture.ports.broker = new BrokerHttpRegistrar("http://broker.invalid", "admin-fixture", request);
+  await converge(fixture.ports, view, event => reports.push(event));
+  assert.deepEqual(reports, ["custodian-action-retry:Register"]);
+  assert.equal(fixture.published.length, 1);
+  available = true;
+  await converge(fixture.ports, view);
+  assert.equal(registered.size, 1);
+  const [name, registration] = [...registered][0];
+  registered.clear();
+  await converge(fixture.ports, view);
+  assert.deepEqual(registered.get(name), registration);
+  await fixture.ports.broker.remove(name);
+  assert.equal(registered.size, 0);
 });

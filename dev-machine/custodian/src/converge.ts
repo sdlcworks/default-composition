@@ -84,18 +84,20 @@ async function pairing(
   ports: Ports, world: World, save: SaveState, action: Extract<Action, { kind: "Pairing" }>, report: Report,
 ): Promise<void> {
   const { act, laneTaskId, address } = action;
-  const { actId, sessionRef } = act;
+  const { actId } = act;
   const { state, nowMs } = world;
   let demand = Object.hasOwn(state.pairing, actId) ? state.pairing[actId] : undefined;
   let recipientPublicKey: string | undefined;
   if (!demand) {
     const pair = createPairingKeypair();
     demand = {
-      commandId: sha256hex(actId), privateKeyPkcs8B64: pair.privateKeyPkcs8B64, laneTaskId, startedAt: nowMs,
+      commandId: sha256hex(actId), privateKeyPkcs8B64: pair.privateKeyPkcs8B64,
+      laneTaskId, sessionRefDigest: sha256hex(act.sessionRef), startedAt: nowMs,
     };
     recipientPublicKey = pair.publicKeySpkiB64;
     await save({ pairing: { ...state.pairing, [actId]: demand } });
   }
+  if (demand.sessionRefDigest !== sha256hex(act.sessionRef)) return;
   if (!demand.sent) {
     await ports.lane.sendCommand(address, {
       version: SUPERVISOR_PROTOCOL_VERSION, kind: "pairing-mint", commandId: demand.commandId,
@@ -124,7 +126,7 @@ async function pairing(
     outcomes: { ...state.outcomes, [actId]: { outcome: interrupted, acknowledged: false } },
   });
   try {
-    await ports.pairing.deliver(sessionRef, link);
+    await ports.pairing.deliver(act.sessionRef, link);
     await save({ outcomes: { ...state.outcomes, [actId]: { outcome: served, acknowledged: false } } });
   } catch (error) {
     if (error instanceof PortUnwired) throw error;
