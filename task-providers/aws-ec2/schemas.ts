@@ -89,6 +89,10 @@ export const AwsEc2ConfigurationSchema = z
       ]),
       ebsOptimized: z.boolean(),
       associatePublicIpv4Address: z.boolean(),
+      networkPosture: z.discriminatedUnion("mode", [
+        z.strictObject({ mode: z.literal("unrestricted") }),
+        z.strictObject({ mode: z.literal("private-brokered"), permittedIngressSecurityGroupIds: z.array(nonempty) }),
+      ]),
       metadata: z.strictObject({
         httpEndpoint: z.literal("enabled"),
         httpTokens: z.literal("required"),
@@ -119,6 +123,14 @@ export const AwsEc2ConfigurationSchema = z
   .superRefine((value, context) => {
     if (new Set(value.machine.securityGroupIds).size !== value.machine.securityGroupIds.length)
       context.addIssue({ code: "custom", message: "ec2-security-groups-not-unique" });
+    const posture = value.machine.networkPosture;
+    if (posture.mode === "private-brokered") {
+      if (value.machine.associatePublicIpv4Address)
+        context.addIssue({ code: "custom", message: "ec2-private-brokered-requires-no-public-ip" });
+      const permitted = posture.permittedIngressSecurityGroupIds;
+      if (new Set(permitted).size !== permitted.length)
+        context.addIssue({ code: "custom", message: "ec2-permitted-ingress-groups-not-unique" });
+    }
   });
 export type AwsEc2Configuration = z.infer<typeof AwsEc2ConfigurationSchema>;
 export { StaticAwsCredentialsSchema as AwsEc2CredentialsSchema };

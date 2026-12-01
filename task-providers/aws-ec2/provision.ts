@@ -4,6 +4,7 @@ import {
   DescribeSecurityGroupsCommand,
   DescribeSubnetsCommand,
   DescribeVolumesCommand,
+  type SecurityGroup,
 } from "@aws-sdk/client-ec2";
 import { GetInstanceProfileCommand } from "@aws-sdk/client-iam";
 import {
@@ -48,7 +49,7 @@ export function createProvisionAllocations(dependencies: AwsEc2Dependencies) {
       const image = images.Images?.[0];
       const instanceType = types.InstanceTypes?.[0];
       const subnet = subnets.Subnets?.[0];
-      const securityGroups = groups.SecurityGroups ?? [];
+      const securityGroups: SecurityGroup[] = groups.SecurityGroups ?? [];
       if (!image || images.Images?.length !== 1 || image.State !== "available" || image.ImageType !== "machine" || image.VirtualizationType !== "hvm" || image.RootDeviceType !== "ebs" || image.Architecture !== configuration.machine.architecture || image.OwnerId !== configuration.machine.imageOwnerId)
         return { ...base, outcome: taskProviderRefusal("ec2-image-not-qualified", awsNativeJSON(images)) };
       const rootMappings = (image.BlockDeviceMappings ?? []).filter((mapping: any) => mapping.DeviceName === image.RootDeviceName && mapping.Ebs);
@@ -60,8 +61,17 @@ export function createProvisionAllocations(dependencies: AwsEc2Dependencies) {
       const memoryMiB = instanceType.MemoryInfo?.SizeInMiB;
       if (!vcpus || !memoryMiB || !subnet?.VpcId || !subnet.AvailabilityZone)
         return { ...base, outcome: taskProviderRefusal("ec2-allocation-facts-incomplete", null) };
-      if (securityGroups.length !== configuration.machine.securityGroupIds.length || securityGroups.some((group: any) => group.VpcId !== subnet.VpcId))
+      if (securityGroups.length !== configuration.machine.securityGroupIds.length || securityGroups.some((group) => group.VpcId !== subnet.VpcId))
         return { ...base, outcome: taskProviderRefusal("ec2-network-vpc-mismatch", awsNativeJSON(groups)) };
+      const posture = configuration.machine.networkPosture;
+      if (posture.mode === "private-brokered") {
+        const ingress = securityGroups.flatMap((group) => group.IpPermissions ?? []);
+        if (ingress.some((rule) => rule.IpRanges?.length || rule.Ipv6Ranges?.length || rule.PrefixListIds?.length))
+          return { ...base, outcome: taskProviderRefusal("ec2-network-public-ingress-present", awsNativeJSON(groups)) };
+        const permitted = new Set(posture.permittedIngressSecurityGroupIds);
+        if (ingress.some((rule) => rule.UserIdGroupPairs?.some(({ GroupId }) => GroupId === undefined || !permitted.has(GroupId))))
+          return { ...base, outcome: taskProviderRefusal("ec2-network-ingress-group-not-permitted", awsNativeJSON(groups)) };
+      }
       if (profile.InstanceProfile?.Arn !== configuration.machine.instanceProfileArn)
         return { ...base, outcome: taskProviderRefusal("ec2-instance-profile-mismatch", awsNativeJSON(profile)) };
       const burstCreditsSupported = instanceType.BurstablePerformanceSupported === true;

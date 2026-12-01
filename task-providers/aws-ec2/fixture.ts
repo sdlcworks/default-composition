@@ -109,6 +109,7 @@ export function validAwsEc2Configuration(
       cpuCredits: { mode: "not-applicable" },
       ebsOptimized: true,
       associatePublicIpv4Address: false,
+      networkPosture: { mode: "unrestricted" },
       metadata: {
         httpEndpoint: "enabled",
         httpTokens: "required",
@@ -220,6 +221,7 @@ export const awsEc2SchemaCases = [
   { name: "schema-gp2-iops", category: "schema-refusal", expected: "refusal" },
   { name: "schema-io1-missing-iops", category: "schema-refusal", expected: "refusal" },
   { name: "schema-kms-without-encryption", category: "schema-refusal", expected: "refusal" },
+  { name: "ec2-schema-private-brokered-with-public-ip", category: "schema-refusal", expected: "refusal" },
 ] as const;
 
 const artifact = (name: string): ScenarioBinding => ({
@@ -1353,6 +1355,78 @@ function executableCancelPaused() {
   return base;
 }
 
+const brokerGroup = "sg-0broker0000000001";
+
+function privateNetworkConfiguration(configuration = scenarioConfiguration()) {
+  return {
+    ...configuration,
+    machine: {
+      ...configuration.machine,
+      networkPosture: { mode: "private-brokered" as const, permittedIngressSecurityGroupIds: [brokerGroup] },
+    },
+  };
+}
+
+function brokeredSecurityGroup(mode: "brokered-success" | "public-ingress" | "group-not-permitted") {
+  const sourceGroup = mode === "group-not-permitted" ? "sg-unpermitted" : brokerGroup;
+  const sources = mode === "public-ingress"
+    ? "<ipRanges><item><cidrIp>0.0.0.0/0</cidrIp></item></ipRanges>"
+    : `<groups><item><groupId>${sourceGroup}</groupId></item></groups>`;
+  const body = groupsXml.replace("</vpcId>", `</vpcId><ipPermissions><item><ipProtocol>tcp</ipProtocol><fromPort>7733</fromPort><toPort>7733</toPort>${sources}</item></ipPermissions>`);
+  const rule = {
+    IpProtocol: "tcp", FromPort: 7733, ToPort: 7733,
+    ...(mode === "public-ingress" ? { IpRanges: [{ CidrIp: "0.0.0.0/0" }] } : { UserIdGroupPairs: [{ GroupId: sourceGroup }] }),
+  };
+  const native = { SecurityGroups: [{ ...groups.SecurityGroups[0]!, IpPermissions: [rule] }], $metadata: responseMetadata };
+  return { body, native };
+}
+
+function setNetworkQualification(
+  base: ProviderScenarioDescriptor,
+  mode: "brokered-success" | "public-ingress" | "group-not-permitted",
+) {
+  const { body, native } = brokeredSecurityGroup(mode);
+  base.world.script[3]!.response = xml(body);
+  const act = base.acts[0]!;
+  const account = structuredClone(act.expectedAccount) as any;
+  if (mode === "brokered-success") {
+    account.providerTestimony.native.groups = native;
+  } else {
+    account.allocationState = null;
+    account.providerTestimony = { kind: "silent" };
+    const name = mode === "public-ingress" ? "ec2-network-public-ingress-present" : "ec2-network-ingress-group-not-permitted";
+    account.outcome = { kind: "refusal", name, detail: native };
+  }
+  act.expectedAccount = account;
+  return base;
+}
+
+function executablePrivateQualification(mode: "brokered-success" | "public-ingress" | "group-not-permitted") {
+  return setNetworkQualification(qualification(`qualification-network-${mode}`, "success", privateNetworkConfiguration()), mode);
+}
+
+function executablePrivateLaunch() {
+  return setNetworkQualification(executableLaunch("launch-private-network", attachedVolumeFixtures[0]!, privateNetworkConfiguration()), "brokered-success");
+}
+
+function executablePrivatePublicIpRefusal() {
+  const id = "ec2-schema-private-brokered-with-public-ip";
+  const configuration = privateNetworkConfiguration(validAwsEc2Configuration());
+  configuration.machine.associatePublicIpv4Address = true;
+  const base = descriptor(id, ["private-brokered-public-ip-refused"], [{ act: "provision-allocations", trace: id }], configuration);
+  const act = base.acts[0]!;
+  const detail = {
+    name: "ZodError",
+    message: JSON.stringify([{ code: "custom", message: "ec2-private-brokered-requires-no-public-ip", path: [] }], null, 2),
+  };
+  act.expectedAccount = document({
+    ...expectedAccount(id, act.step, "provision-allocations", "refusal:host-enactment-refused", configuration, null),
+    outcome: { kind: "refusal", name: "host-enactment-refused", detail },
+  });
+  act.expectedWorld.effects = { ec2: {}, iam: {}, s3: {} };
+  return base;
+}
+
 export const awsEc2ScenarioCatalogue: ProviderScenarioDescriptor[] = [
   qualification("qualification-success", "success"),
   qualification("qualification-root-unencrypted", "root-unencrypted"),
@@ -1381,4 +1455,9 @@ export const awsEc2ScenarioCatalogue: ProviderScenarioDescriptor[] = [
   executableResumeAnnounced(),
   executableObservePausedRetention(),
   executableCancelPaused(),
+  executablePrivateQualification("brokered-success"),
+  executablePrivateQualification("public-ingress"),
+  executablePrivateQualification("group-not-permitted"),
+  executablePrivateLaunch(),
+  executablePrivatePublicIpRefusal(),
 ];
