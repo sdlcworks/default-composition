@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseRegistration } from "../../access-broker/src/machines.ts";
 import { BrokerHttpRegistrar } from "../src/adapters/broker-http.ts";
-import { converge } from "../src/converge.ts";
+import { converge, readWorld } from "../src/converge.ts";
 import { REGISTRATION_RETAIN_SECONDS } from "../src/constants.ts";
-import { at, fakes, key, listen, now, span, testimony, world } from "./fakes.ts";
+import { act, at, fakes, identity, key, listen, now, span, testimony, world } from "./fakes.ts";
 
 test("registration standing follows custody and readiness and passes the actual broker parser", async () => {
   for (const [state, ready, standing] of [
@@ -22,7 +22,7 @@ test("registration standing follows custody and readiness and passes the actual 
     await converge(fixture.ports, view);
     assert.deepEqual(parseRegistration(fixture.registrations[0]), {
       version: 1, machineName: "m-zx3bvev6wpk3komi2m", organizationId: "org", memberPrincipalId: "principal",
-      epoch: current.reservationKey, standing, private: listen,
+      epoch: 1, admittedPrincipalIds: ["principal"], standing, private: listen,
     });
   }
 });
@@ -87,4 +87,58 @@ test("the bearer admin adapter republishes after broker restart and retries a fa
   assert.deepEqual(registered.get(name), registration);
   await fixture.ports.broker.remove(name);
   assert.equal(registered.size, 0);
+});
+
+test("changed effective admissions republish the full tuple at a durable higher epoch", async () => {
+  const view = world({}, { spans: [span("executing")], testimony: testimony() });
+  const current = view.allocations[0];
+  current.admittedPrincipalIds = ["worker-a", "principal", "worker-b"];
+  const fixture = fakes(view);
+  const tick = async () => converge(fixture.ports, await readWorld(fixture.ports));
+  await tick();
+  const first = fixture.registrations[0];
+  assert.deepEqual(first, {
+    version: 1, machineName: "m-zx3bvev6wpk3komi2m", organizationId: "org", memberPrincipalId: "principal",
+    admittedPrincipalIds: ["principal", "worker-a", "worker-b"], epoch: 1, standing: "running", private: listen,
+  });
+  current.admittedPrincipalIds.reverse();
+  view.acts = [{ ...act("arrival"), principalId: "worker-a", machineReservation: current.allocationId }];
+  await tick();
+  assert.deepEqual(fixture.registrations.at(-1), first);
+  assert.deepEqual(fixture.calls, []);
+
+  current.admittedPrincipalIds = ["principal", "worker-b"];
+  await tick();
+  assert.deepEqual(fixture.registrations.at(-1), {
+    ...first, admittedPrincipalIds: ["principal", "worker-b"], epoch: 2,
+  });
+  assert.deepEqual((await fixture.ports.state.read()).registrations[key], fixture.registrations.at(-1));
+  await tick();
+  assert.equal(fixture.registrations.at(-1)?.epoch, 2);
+});
+
+test("a co-worker neither summons at rest nor mints a pairing after admission is lost", async () => {
+  const view = world({}, { spans: [span("suspended")], testimony: testimony() });
+  const allocation = view.allocations[0];
+  allocation.admittedPrincipalIds = [identity.principalId, "worker"];
+  view.acts = [{ ...act("arrival"), principalId: "worker", machineReservation: allocation.allocationId }];
+  const fixture = fakes(view);
+  const tick = async () => converge(fixture.ports, await readWorld(fixture.ports));
+  await tick();
+  assert.deepEqual(fixture.calls, []);
+  assert.deepEqual(fixture.acknowledgements, [{ actId: "arrival", outcome: { kind: "refused", name: "machine-awaiting-holder" } }]);
+
+  view.machines[key].spans = [span("executing")];
+  const pair = { ...act("pairing"), principalId: "worker", machineReservation: allocation.allocationId };
+  view.acts = [pair];
+  await tick();
+  assert.equal(fixture.commands[0]?.kind, "pairing-mint");
+  assert.equal(fixture.commands[0]?.principalId, "worker");
+  allocation.admittedPrincipalIds = [identity.principalId];
+  view.acts = [{ ...pair, actId: "later-pairing", sessionRef: "later" }];
+  await tick();
+  assert.equal(fixture.commands.length, 1);
+  assert.deepEqual(fixture.acknowledgements.at(-1), {
+    actId: "later-pairing", outcome: { kind: "refused", name: "not-entitled" },
+  });
 });

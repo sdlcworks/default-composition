@@ -8,6 +8,7 @@ export type Allocation = MachineIdentity & {
   projectName: string;
   branchName: string;
   configuration: Record<string, unknown>;
+  admittedPrincipalIds?: string[];
 };
 export type MemberAct = MachineIdentity & {
   actId: string;
@@ -89,6 +90,7 @@ export type CustodianState = {
   pairing: Record<string, PairingDemand>;
   pairingCleanup: Record<string, PairingCleanup>;
   lastAddress: Record<string, PrivateAddress>;
+  registrations: Record<string, MachineRegistration & { epoch: number }>;
   machines: Record<string, MachineIdentity>;
   retired: Record<string, { epoch: string; since: number; removed?: boolean }>;
   presence: Record<string, Presence>;
@@ -99,7 +101,7 @@ export type CustodianState = {
 
 export function emptyState(): CustodianState {
   return {
-    attested: {}, pendingUsage: {}, pairing: {}, pairingCleanup: {}, lastAddress: {}, machines: {}, retired: {},
+    attested: {}, pendingUsage: {}, pairing: {}, pairingCleanup: {}, lastAddress: {}, registrations: {}, machines: {}, retired: {},
     presence: {}, outcomes: {}, sentCommands: {}, upgrades: {},
   };
 }
@@ -143,7 +145,7 @@ export type Action = { machineKey: string } & (
   | { kind: "DiscardPairing"; actId: string }
   | { kind: "DrainPairing"; actId: string; cleanup: PairingCleanup }
   | { kind: "ObserveRetired"; epoch: string; since: number }
-  | { kind: "Register"; registration: MachineRegistration }
+  | { kind: "Register"; registration: Omit<MachineRegistration, "epoch"> }
   | { kind: "RemoveRegistration"; machineName: string }
   | { kind: "PublishPresence"; presence: Presence }
   | { kind: "RecordUsage"; key: string; sample: AttestedSample; fact?: CognitionUsageFact }

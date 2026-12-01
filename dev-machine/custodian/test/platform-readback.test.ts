@@ -104,3 +104,16 @@ test("resolves a designation and verifies its TAR meaning without forwarding the
   await assert.rejects(source.current(), (error: unknown) => error instanceof PortRefusal && error.kind === "undesignated");
   assert.deepEqual(seen, [["GET", "/artifact.tar", undefined, undefined], ["GET", "/artifact.tar", undefined, undefined]]);
 });
+
+test("reads the effective admission set with its allocation revision", async t => {
+  const origin = await fakePlatform(t, [{
+    ...entitlementRead,
+    response: success({ ...entitlement, members: [
+      { ...entitlement.members[0], admitted_principal_ids: ["approved", "co-worker"] },
+      ...entitlement.members.slice(1),
+    ] }),
+  }]);
+  const { reader } = platformEntitlement(new PlatformHttp(origin, "operator-test"), scope);
+  const [allocation] = await reader.approvedAllocations();
+  assert.deepEqual(allocation.admittedPrincipalIds, ["approved", "co-worker"]);
+});

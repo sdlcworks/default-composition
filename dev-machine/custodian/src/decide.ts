@@ -18,6 +18,22 @@ export function keyOf(identity: MachineIdentity): string {
   return machineKey(identity.organizationId, identity.projectId, identity.principalId);
 }
 
+export function machineForAct(act: MemberAct, identities: ReadonlyMap<string, MachineIdentity>): string | undefined {
+  if (act.machineReservation) {
+    for (const [key, identity] of identities) {
+      if (identity.organizationId === act.organizationId && identity.projectId === act.projectId &&
+          identity.machineReservation === act.machineReservation) return key;
+    }
+  }
+  const own = keyOf(act);
+  const machine = identities.get(own);
+  return !act.machineReservation || machine?.machineReservation === act.machineReservation ? own : undefined;
+}
+
+export function admittedPrincipals(machine: MachineView, identity: MachineIdentity): string[] {
+  return [...new Set([identity.principalId, ...(machine.allocation?.admittedPrincipalIds ?? [])])].sort();
+}
+
 export function latestSpan(spans: SpanView[]): SpanView | undefined {
   return spans.reduce<SpanView | undefined>((latest, span) => (
     !latest || span.spanIndex > latest.spanIndex ? span : latest
@@ -60,7 +76,7 @@ function appendLifecycle(
   const identity = allocation ?? machine.identity ?? acts[0];
   const withdrawn = machine.withdrawn ?? (identity !== undefined && world.withdrawnPrincipals.includes(identity.principalId));
   const unhandled = acts.filter(act => !Object.hasOwn(world.state.outcomes, act.actId));
-  const retireAct = unhandled.find(act => act.kind === "retire");
+  const retireAct = unhandled.find(act => act.kind === "retire" && act.principalId === identity?.principalId);
   const policy = allocation && readPolicy(allocation.configuration);
   const pendingUpgrade = world.state.upgrades[key];
   const ack = (act: MemberAct, outcome: Outcome): void => {
@@ -98,10 +114,23 @@ function appendLifecycle(
     }
 
     let summoned = false;
+    const admitted = identity === undefined ? [] : admittedPrincipals(machine, identity);
     for (const act of unhandled) {
       if (!allocation || !policy) {
         discardPairing(act.actId);
         ack(act, refused("not-entitled"));
+        continue;
+      }
+      const coWorker = act.principalId !== identity?.principalId;
+      if (coWorker && !admitted.includes(act.principalId)) {
+        discardPairing(act.actId);
+        ack(act, refused("not-entitled"));
+        continue;
+      }
+      if (coWorker && act.kind !== "pairing") {
+        if (act.kind !== "arrival") ack(act, refused("not-entitled"));
+        else if (latest?.state === "executing" && machine.testimony?.readiness.state === "ready") ack(act, served);
+        else ack(act, refused("machine-awaiting-holder"));
         continue;
       }
       if (act.kind === "pairing") {
@@ -115,7 +144,7 @@ function appendLifecycle(
         } else if (latest?.state !== "executing" || machine.testimony?.readiness.state !== "ready" ||
             (demand && demand.laneTaskId !== latest.taskId)) {
           discardPairing(act.actId);
-          ack(act, refused("machine-not-running"));
+          ack(act, refused(coWorker ? "machine-awaiting-holder" : "machine-not-running"));
         } else if (machine.address) {
           actions.push({ machineKey: key, kind: "Pairing", act, laneTaskId: latest.taskId, address: machine.address });
         }
@@ -225,7 +254,7 @@ function appendPresence(
     actions.push({
       machineKey: key, kind: "Register", registration: {
         version: 1, machineName: name, organizationId: identity.organizationId, memberPrincipalId: identity.principalId,
-        epoch: latest.reservationKey, standing, private: address,
+        admittedPrincipalIds: admittedPrincipals(machine, identity), standing, private: address,
       },
     });
   }
@@ -256,12 +285,24 @@ export function decide(world: World): Action[] {
     machineKey: "", kind: "RecordUsage", key, ...pending,
   }));
   const allocations = new Map(world.allocations.map(allocation => [keyOf(allocation), allocation]));
+  const identities = new Map(Object.entries(world.state.machines));
+  for (const [key, machine] of Object.entries(world.machines)) {
+    const identity = machine.allocation ?? machine.identity;
+    if (identity) identities.set(key, identity);
+  }
+  for (const [key, allocation] of allocations) {
+    identities.set(key, { ...allocation, machineReservation: allocation.machineReservation ?? allocation.allocationId });
+  }
   const acts = new Map<string, MemberAct[]>();
   const seen = new Set<string>();
   for (const act of world.acts) {
     if (seen.has(act.actId)) continue;
     seen.add(act.actId);
-    const key = keyOf(act);
+    const key = machineForAct(act, identities);
+    if (!key) {
+      actions.push({ machineKey: "", kind: "AckAct", actId: act.actId, outcome: refused("not-entitled") });
+      continue;
+    }
     const existing = acts.get(key) ?? [];
     existing.push(act);
     acts.set(key, existing);

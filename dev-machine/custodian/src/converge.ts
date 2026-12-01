@@ -1,7 +1,7 @@
 import { parseEnvelope, SUPERVISOR_PROTOCOL_VERSION, type SealedEnvelope } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
 import { assertPortsWired } from "./adapters/unwired.ts";
 import { PAIRING_TTL_SECONDS } from "./constants.ts";
-import { commandReceiptKey, decide, keyOf, latestSpan } from "./decide.ts";
+import { commandReceiptKey, decide, keyOf, latestSpan, machineForAct } from "./decide.ts";
 import type {
   Action, Allocation, CustodianState, MachineIdentity, MachineView, Outcome, SpanView, World,
 } from "./model.ts";
@@ -20,7 +20,7 @@ function without<T>(entries: Record<string, T>, key: string): Record<string, T> 
 
 function identityOf(identity: MachineIdentity, allocation?: Allocation): MachineIdentity {
   const { organizationId, projectId, principalId } = identity;
-  const machineReservation = allocation?.machineReservation ?? identity.machineReservation;
+  const machineReservation = allocation?.machineReservation ?? identity.machineReservation ?? allocation?.allocationId;
   return { organizationId, projectId, principalId, ...(machineReservation && { machineReservation }) };
 }
 
@@ -34,13 +34,13 @@ export async function readWorld(
   ]);
   const known = new Map(Object.entries(state.machines));
   const approved = new Map(allocations.map(allocation => [keyOf(allocation), allocation]));
-  for (const act of acts) {
-    const key = keyOf(act);
-    if (!known.has(key)) known.set(key, identityOf(act));
-  }
   for (const allocation of allocations) {
     const key = keyOf(allocation);
-    known.set(key, identityOf(known.get(key) ?? allocation, allocation));
+    known.set(key, identityOf(allocation, allocation));
+  }
+  for (const act of acts) {
+    const key = machineForAct(act, known);
+    if (key && !known.has(key)) known.set(key, identityOf(act));
   }
 
   const readSpan = async (span: SpanView | undefined) => {
@@ -106,7 +106,7 @@ async function pairing(
   if (!demand.sent) {
     await ports.lane.sendCommand(address, {
       version: SUPERVISOR_PROTOCOL_VERSION, kind: "pairing-mint", commandId: demand.commandId,
-      recipientPublicKey,
+      recipientPublicKey, principalId: act.principalId,
       ttlSeconds: PAIRING_TTL_SECONDS, label: "sdlc-" + actId.slice(0, 8),
     });
     await save({ pairing: { ...state.pairing, [actId]: { ...demand, sent: true } } });
@@ -167,7 +167,7 @@ async function execute(ports: Ports, world: World, save: SaveState, action: Acti
       }
       await ports.tasks.openAndDispatch(action.input, { allocation: action.allocation, act: action.act });
       await save({
-        machines: { ...state.machines, [key]: identityOf(action.allocation) },
+        machines: { ...state.machines, [key]: identityOf(action.allocation, action.allocation) },
         outcomes: { ...state.outcomes, [action.act.actId]: { outcome: served, acknowledged: false } },
       });
       return;
@@ -224,9 +224,19 @@ async function execute(ports: Ports, world: World, save: SaveState, action: Acti
     case "ObserveRetired":
       await save({ retired: { ...state.retired, [key]: { epoch: action.epoch, since: action.since } } });
       return;
-    case "Register":
-      await ports.broker.put(action.registration);
+    case "Register": {
+      const previous = state.registrations[key];
+      const registration = action.registration;
+      const unchanged = previous && previous.organizationId === registration.organizationId &&
+        previous.memberPrincipalId === registration.memberPrincipalId && previous.standing === registration.standing &&
+        previous.private.host === registration.private.host && previous.private.adePort === registration.private.adePort &&
+        previous.private.relayPort === registration.private.relayPort &&
+        JSON.stringify(previous.admittedPrincipalIds) === JSON.stringify(registration.admittedPrincipalIds);
+      const revision = unchanged ? previous : { ...registration, epoch: (previous?.epoch ?? 0) + 1 };
+      if (!unchanged) await save({ registrations: { ...state.registrations, [key]: revision } });
+      await ports.broker.put(revision);
       return;
+    }
     case "RemoveRegistration":
       await ports.broker.remove(action.machineName);
       await save({
@@ -281,7 +291,7 @@ export async function converge(ports: Ports, world: World, report: Report = () =
     if (!machine.spans.length) continue;
     const identity = machine.allocation ?? machine.identity;
     if (identity && !machines[key]) {
-      machines[key] = identityOf(identity);
+      machines[key] = identityOf(identity, machine.allocation ?? undefined);
       observed = true;
     }
     const address = machine.testimony?.readiness.listen ?? machine.lastAddress;

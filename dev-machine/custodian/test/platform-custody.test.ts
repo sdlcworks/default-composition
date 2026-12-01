@@ -356,7 +356,7 @@ test("completes the first convergence tick and acknowledges pairing only after d
   assert.deepEqual(fixture.registrations.map(registration => registration.machineName), [presence.machineName]);
   assert.deepEqual(fixture.commands, [
     {
-      version: 1, kind: "pairing-mint", commandId, recipientPublicKey: pairingAct.recipientPublicKey,
+      version: 1, kind: "pairing-mint", commandId, principalId: pairingAct.principalId, recipientPublicKey: pairingAct.recipientPublicKey,
       ttlSeconds: 1800, label: "sdlc-pair-act",
     },
     {
