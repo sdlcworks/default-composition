@@ -3,3 +3,6 @@ actors:
   - workspace-filesystem
   - process-substrate
   - task-environment
+  - operator
+  - platform-ingress
+  - platform-construction

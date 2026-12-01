@@ -1,0 +1,278 @@
+import { SUPERVISOR_PROTOCOL_VERSION } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import { assertPortsWired } from "./adapters/unwired.ts";
+import { PAIRING_TTL_SECONDS } from "./constants.ts";
+import { commandReceiptKey, decide, keyOf, latestSpan } from "./decide.ts";
+import type {
+  Action, CustodianState, MachineIdentity, MachineView, Outcome, SpanView, World,
+} from "./model.ts";
+import { sha256hex } from "./names.ts";
+import { createPairingKeypair, openPairing, pairingPublicKey } from "./pairing/open.ts";
+import { PortUnwired, type Ports } from "./ports.ts";
+
+type Report = (event: string) => void;
+type SaveState = (patch: Partial<CustodianState>) => Promise<void>;
+const served = { kind: "served" } as const;
+
+function without<T>(entries: Record<string, T>, key: string): Record<string, T> {
+  const rest = { ...entries };
+  delete rest[key];
+  return rest;
+}
+
+function identityOf({ organizationId, projectId, principalId }: MachineIdentity): MachineIdentity {
+  return { organizationId, projectId, principalId };
+}
+
+export async function readWorld(
+  ports: Ports, options: Pick<World, "upgradeEnabled" | "brokerAddress" | "brokerMachineDomain"> = {},
+): Promise<World> {
+  assertPortsWired(ports);
+  const nowMs = ports.clock.now();
+  const [allocations, acts, composition, state] = await Promise.all([
+    ports.entitlement.approvedAllocations(), ports.acts.pending(), ports.composition.current(), ports.state.read(),
+  ]);
+  const known = new Map(Object.entries(state.machines));
+  const approved = new Map(allocations.map(allocation => [keyOf(allocation), allocation]));
+  for (const source of [...allocations, ...acts]) known.set(keyOf(source), identityOf(source));
+
+  const readSpan = async (span: SpanView | undefined) => {
+    const address = span ? await ports.runAddresses.laneAddress(span.taskId) : null;
+    const testimony = address ? await ports.lane.readTestimony(address) : null;
+    return { address, testimony };
+  };
+  const entries = await Promise.all([...known].map(async ([key, identity]): Promise<[string, MachineView]> => {
+    const [spans, withdrawn, retireSignals] = await Promise.all([
+      ports.tasks.listSpans(key), ports.entitlement.withdrawnPrincipals(identity), ports.custody.retireSignals(identity),
+    ]);
+    const latest = latestSpan(spans);
+    const [{ address, testimony }, ...priorWitnesses] = await Promise.all([
+      readSpan(latest),
+      ...spans.filter(span => span !== latest).map(async span => {
+        const prior = await readSpan(span);
+        return prior.testimony ? { span, testimony: prior.testimony } : null;
+      }),
+    ]);
+    return [key, {
+      allocation: approved.get(key) ?? null, identity, spans, address, testimony,
+      testimonyAgeSeconds: testimony ? (nowMs - Date.parse(testimony.reportedAt)) / 1000 : null,
+      lastAddress: state.lastAddress[key] ?? null,
+      withdrawn: withdrawn.includes(identity.principalId), retireSignals,
+      priorWitnesses: priorWitnesses.filter(witness => witness !== null),
+    }];
+  }));
+
+  return {
+    nowMs, allocations, acts, withdrawnPrincipals: [], composition, state, machines: Object.fromEntries(entries),
+    retireSignals: [], ...options,
+  };
+}
+
+async function acknowledge(
+  ports: Ports, state: CustodianState, save: SaveState, actId: string, outcome: Outcome, machineKey?: string,
+): Promise<void> {
+  const remembered = Object.hasOwn(state.outcomes, actId) ? state.outcomes[actId] : undefined;
+  if (remembered?.acknowledged) return;
+  if (!remembered) await save({ outcomes: { ...state.outcomes, [actId]: { outcome, acknowledged: false } } });
+  const recorded = remembered?.outcome ?? outcome;
+  await ports.acts.acknowledge(actId, recorded);
+  const upgrades = machineKey && state.upgrades[machineKey]?.actId === actId
+    ? without(state.upgrades, machineKey) : state.upgrades;
+  await save({ outcomes: { ...state.outcomes, [actId]: { outcome: recorded, acknowledged: true } }, upgrades });
+}
+
+async function pairing(
+  ports: Ports, world: World, save: SaveState, action: Extract<Action, { kind: "Pairing" }>, report: Report,
+): Promise<void> {
+  const { act, laneTaskId, address } = action;
+  const { actId, sessionRef } = act;
+  const { state, nowMs } = world;
+  let demand = Object.hasOwn(state.pairing, actId) ? state.pairing[actId] : undefined;
+  let recipientPublicKey: string | undefined;
+  if (!demand) {
+    const pair = createPairingKeypair();
+    demand = {
+      commandId: sha256hex(actId), privateKeyPkcs8B64: pair.privateKeyPkcs8B64, laneTaskId, startedAt: nowMs,
+    };
+    recipientPublicKey = pair.publicKeySpkiB64;
+    await save({ pairing: { ...state.pairing, [actId]: demand } });
+  }
+  if (!demand.sent) {
+    await ports.lane.sendCommand(address, {
+      version: SUPERVISOR_PROTOCOL_VERSION, kind: "pairing-mint", commandId: demand.commandId,
+      recipientPublicKey: recipientPublicKey ?? pairingPublicKey(demand.privateKeyPkcs8B64),
+      ttlSeconds: PAIRING_TTL_SECONDS, label: "sdlc-" + actId.slice(0, 8),
+    });
+    await save({ pairing: { ...state.pairing, [actId]: { ...demand, sent: true } } });
+    return;
+  }
+
+  const sealed = await ports.lane.takePairing(address, demand.commandId);
+  if (!sealed) return;
+  let link: string;
+  try {
+    link = openPairing(sealed, demand.privateKeyPkcs8B64, demand.commandId);
+  } catch {
+    await save({ pairing: without(state.pairing, actId) });
+    await acknowledge(ports, state, save, actId, { kind: "refused", name: "pairing-envelope-invalid" });
+    return;
+  } finally {
+    sealed.fill(0);
+  }
+  const interrupted = { kind: "refused", name: "pairing-delivery-interrupted" } as const;
+  await save({
+    pairing: without(state.pairing, actId),
+    outcomes: { ...state.outcomes, [actId]: { outcome: interrupted, acknowledged: false } },
+  });
+  try {
+    await ports.pairing.deliver(sessionRef, link);
+    await save({ outcomes: { ...state.outcomes, [actId]: { outcome: served, acknowledged: false } } });
+  } catch (error) {
+    if (error instanceof PortUnwired) throw error;
+    report("custodian-pairing-delivery-interrupted");
+  }
+  await acknowledge(ports, state, save, actId, served);
+}
+
+async function execute(ports: Ports, world: World, save: SaveState, action: Action, report: Report): Promise<void> {
+  const { state } = world;
+  const key = action.machineKey;
+  switch (action.kind) {
+    case "OpenAndDispatch": {
+      if (action.upgradeFrom) {
+        const predecessor = (await ports.tasks.listSpans(key)).find(span => span.taskId === action.upgradeFrom);
+        if (predecessor?.state !== "terminal") throw new Error("upgrade-awaiting-terminal-predecessor");
+      }
+      await ports.tasks.openAndDispatch(action.input, { allocation: action.allocation, act: action.act });
+      await save({
+        machines: { ...state.machines, [key]: identityOf(action.allocation) },
+        outcomes: { ...state.outcomes, [action.act.actId]: { outcome: served, acknowledged: false } },
+      });
+      return;
+    }
+    case "Suspend":
+      await ports.tasks.suspend(action.taskId, action.basis);
+      return;
+    case "Resume":
+    case "RenewAndResume":
+      if (action.kind === "Resume") await ports.tasks.resume(action.taskId, action.act);
+      else await ports.tasks.renewAndResume(action.taskId, action.demand, action.grantSeconds, action.act);
+      await save({ outcomes: { ...state.outcomes, [action.act.actId]: { outcome: served, acknowledged: false } } });
+      return;
+    case "Retire":
+      if (action.cause === "upgrade" && action.act && action.successor) {
+        if (!state.upgrades[key]) {
+          await save({ upgrades: { ...state.upgrades, [key]: {
+            actId: action.act.actId, predecessor: action.taskId, input: action.successor,
+          } } });
+        }
+      } else if (state.upgrades[key]) {
+        await save({ upgrades: without(state.upgrades, key) });
+      }
+      await ports.tasks.retire(action.taskId, action.cause, action.act);
+      return;
+    case "ClearUpgrade":
+      await save({ upgrades: without(state.upgrades, key) });
+      return;
+    case "AckAct":
+      await acknowledge(ports, state, save, action.actId, action.outcome, key);
+      return;
+    case "Pairing":
+      await pairing(ports, world, save, action, report);
+      return;
+    case "DiscardPairing": {
+      const demand = state.pairing[action.actId];
+      if (!demand) return;
+      await save({
+        pairing: without(state.pairing, action.actId),
+        pairingCleanup: { ...state.pairingCleanup, [action.actId]: { commandId: demand.commandId, laneTaskId: demand.laneTaskId } },
+      });
+      return;
+    }
+    case "DrainPairing": {
+      const { commandId, laneTaskId } = action.cleanup;
+      const address = await ports.runAddresses.laneAddress(laneTaskId);
+      const sealed = address && await ports.lane.takePairing(address, commandId);
+      if (sealed) {
+        sealed.fill(0);
+        await save({ pairingCleanup: without(state.pairingCleanup, action.actId) });
+      }
+      return;
+    }
+    case "ObserveRetired":
+      await save({ retired: { ...state.retired, [key]: { epoch: action.epoch, since: action.since } } });
+      return;
+    case "Register":
+      await ports.broker.put(action.registration);
+      return;
+    case "RemoveRegistration":
+      await ports.broker.remove(action.machineName);
+      await save({
+        lastAddress: without(state.lastAddress, key),
+        retired: { ...state.retired, [key]: { ...state.retired[key], removed: true } },
+      });
+      return;
+    case "PublishPresence":
+      await ports.presence.publish(action.presence);
+      await save({ presence: { ...state.presence, [key]: action.presence } });
+      return;
+    case "RecordUsage":
+      if (action.fact) await ports.usage.attest(action.fact);
+      await save({ attested: { ...state.attested, [action.key]: action.sample } });
+      return;
+    case "SendCommand": {
+      const receipt = commandReceiptKey(action.taskId, action.command.commandId);
+      if (!state.sentCommands[receipt]) {
+        await ports.lane.sendCommand(action.address, action.command);
+        await save({ sentCommands: { ...state.sentCommands, [receipt]: true } });
+      }
+      return;
+    }
+  }
+}
+
+const LIFECYCLE_ACTIONS = new Set<Action["kind"]>([
+  "OpenAndDispatch", "Suspend", "Resume", "RenewAndResume", "Retire", "ClearUpgrade", "AckAct", "Pairing", "DiscardPairing",
+]);
+
+export async function converge(ports: Ports, world: World, report: Report = () => {}): Promise<void> {
+  assertPortsWired(ports);
+  const save: SaveState = async patch => {
+    const next = { ...world.state, ...patch };
+    await ports.state.write(next);
+    Object.assign(world.state, next);
+  };
+  const machines = { ...world.state.machines };
+  const lastAddress = { ...world.state.lastAddress };
+  let observed = false;
+  for (const [key, machine] of Object.entries(world.machines)) {
+    if (!machine.spans.length) continue;
+    const identity = machine.allocation ?? machine.identity;
+    if (identity && !machines[key]) {
+      machines[key] = identityOf(identity);
+      observed = true;
+    }
+    const address = machine.testimony?.readiness.listen ?? machine.lastAddress;
+    const retirement = world.state.retired[key];
+    const removed = retirement?.removed && retirement.epoch === latestSpan(machine.spans)?.reservationKey;
+    if (address && !removed &&
+        (lastAddress[key]?.host !== address.host || lastAddress[key]?.adePort !== address.adePort ||
+         lastAddress[key]?.relayPort !== address.relayPort)) {
+      lastAddress[key] = address;
+      observed = true;
+    }
+  }
+  if (observed) await save({ machines, lastAddress });
+
+  const blocked = new Set<string>();
+  for (const action of decide(world)) {
+    const lifecycle = LIFECYCLE_ACTIONS.has(action.kind);
+    if (lifecycle && blocked.has(action.machineKey)) continue;
+    try {
+      await execute(ports, world, save, action, report);
+    } catch (error) {
+      if (error instanceof PortUnwired) throw error;
+      if (lifecycle) blocked.add(action.machineKey);
+      report("custodian-action-retry:" + action.kind);
+    }
+  }
+}

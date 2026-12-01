@@ -1,0 +1,79 @@
+import type { Command, SupervisorTestimony } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import type { MachineRegistration } from "../../access-broker/src/machines.ts";
+import type {
+  Allocation, CognitionUsageFact, CompositionRelease, CustodianState, Demand, LaneAddress, MachineIdentity,
+  MemberAct, OpenAndDispatchInput, Outcome, Presence, RetireSignal, RetirementCause, SpanView, SuspensionBasis,
+} from "./model.ts";
+
+export interface EntitlementReader {
+  approvedAllocations(): Promise<Allocation[]>;
+  withdrawnPrincipals(identity?: MachineIdentity): Promise<string[]>;
+}
+export interface MemberActSource {
+  pending(): Promise<MemberAct[]>;
+  acknowledge(actId: string, outcome: Outcome): Promise<void>;
+}
+export interface CompositionSource {
+  current(): Promise<CompositionRelease>;
+}
+export interface TaskCustody {
+  listSpans(machineKey: string): Promise<SpanView[]>;
+  openAndDispatch(input: OpenAndDispatchInput, context?: { allocation: Allocation; act: MemberAct }): Promise<SpanView>;
+  suspend(taskId: string, basis: SuspensionBasis): Promise<void>;
+  renewAndResume(taskId: string, demand: Demand, grantSeconds: number, act?: MemberAct): Promise<void>;
+  resume(taskId: string, act?: MemberAct): Promise<void>;
+  retire(taskId: string, cause: RetirementCause, act?: MemberAct): Promise<void>;
+}
+export interface RunAddressSource {
+  laneAddress(taskId: string): Promise<LaneAddress | null>;
+}
+export interface LaneClient {
+  readTestimony(address: LaneAddress): Promise<SupervisorTestimony | null>;
+  sendCommand(address: LaneAddress, command: Command): Promise<void>;
+  takePairing(address: LaneAddress, commandId: string): Promise<Uint8Array | null>;
+}
+export interface BrokerRegistrar {
+  put(registration: MachineRegistration): Promise<void>;
+  remove(machineName: string): Promise<void>;
+}
+export interface PresencePublisher {
+  publish(presence: Presence): Promise<void>;
+}
+export interface PairingConveyor {
+  deliver(sessionRef: string, link: string): Promise<void>;
+}
+export interface UsageAttestor {
+  attest(fact: CognitionUsageFact): Promise<void>;
+}
+export interface CustodyWatcher {
+  retireSignals(identity?: MachineIdentity): Promise<RetireSignal[]>;
+}
+export interface Clock {
+  now(): number;
+}
+export interface StateStore {
+  read(): Promise<CustodianState>;
+  write(state: CustodianState): Promise<void>;
+}
+export type Ports = {
+  entitlement: EntitlementReader;
+  acts: MemberActSource;
+  composition: CompositionSource;
+  tasks: TaskCustody;
+  runAddresses: RunAddressSource;
+  lane: LaneClient;
+  broker: BrokerRegistrar;
+  presence: PresencePublisher;
+  pairing: PairingConveyor;
+  usage: UsageAttestor;
+  custody: CustodyWatcher;
+  clock: Clock;
+  state: StateStore;
+};
+
+export class PortUnwired extends Error {
+  constructor(readonlyPorts: readonly string[] | string) {
+    super("PortUnwired: " + (typeof readonlyPorts === "string" ? readonlyPorts : readonlyPorts.join(", ")));
+    this.name = "PortUnwired";
+  }
+}

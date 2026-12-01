@@ -1,0 +1,149 @@
+import type { Command, SupervisorTestimony, Tokens } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import type { MachineRegistration } from "../../access-broker/src/machines.ts";
+import type { CONFIDENTIAL_INPUT_COGNITION } from "./constants.ts";
+
+export type MachineIdentity = { organizationId: string; projectId: string; principalId: string };
+export type Allocation = MachineIdentity & {
+  allocationId: string;
+  projectName: string;
+  branchName: string;
+  configuration: Record<string, unknown>;
+};
+export type MemberAct = MachineIdentity & {
+  actId: string;
+  kind: "arrival" | "start" | "upgrade" | "retire" | "pairing";
+  sessionRef: string;
+  at: string;
+};
+export type CompositionRelease = {
+  releaseId: string;
+  definitionPath: string;
+  snapshotDigest: string;
+  snapshotLocator: string;
+  closureIdentity: string;
+};
+export type SpanView = {
+  reservationKey: string;
+  taskId: string;
+  spanIndex: number;
+  state: "reserved" | "dispatched" | "provisioning" | "executing" | "suspended" | "disrupted" | "terminal";
+  terminalClass: string | null;
+  horizonRemainingSeconds: number | null;
+  composition: CompositionRelease;
+  executingSince: string | null;
+};
+export type LaneAddress = { bucket: string; runPrefix: string };
+export type RetireSignal = { specification: string; provider: string; withdrawnRevision: string };
+export type Standing = MachineRegistration["standing"];
+export type PrivateAddress = MachineRegistration["private"];
+
+export type Outcome = { kind: "served" } | { kind: "refused"; name: string };
+export type Demand = { kind: string; coordinate: string };
+export type SuspensionBasis = "rest-election" | "witness-lapse";
+export type RetirementCause = "member-act" | "entitlement-withdrawn" | "upgrade";
+export type OpenAndDispatchInput = {
+  reservationKey: string;
+  continuationOf: string | null;
+  composition: CompositionRelease;
+  inputAssignment: Record<string, string | number | boolean>;
+  confidentialInputNames: [typeof CONFIDENTIAL_INPUT_COGNITION];
+  recoveryGrade: "resumable";
+};
+export type Presence = {
+  machineName: string;
+  machineKey: string;
+  standing: Standing;
+  brokerAddress: string;
+  pairingStanding: "none" | "pending" | "minted";
+  wakingProgress: "provisioning" | "booting" | "ready" | null;
+};
+export type CognitionUsageFact = {
+  organizationId: string;
+  projectId: string;
+  provider: { specification: "provided_cognition"; provider: string };
+  modelGroup: string | null;
+  modelIdentity: string | null;
+  machineTaskSpan: string;
+  memberPrincipalId: string;
+  instanceId: string;
+  witness: "ade-resident-supervisor";
+  observedAt: string;
+  watermark: number;
+  factors: { requests: number; tokens: Tokens | null };
+};
+
+export type AttestedSample = { watermark: number; requests: number; tokens: Tokens | null };
+export type PairingDemand = {
+  commandId: string;
+  privateKeyPkcs8B64: string;
+  laneTaskId: string;
+  startedAt: number;
+  sent?: boolean;
+};
+export type PairingCleanup = { commandId: string; laneTaskId: string };
+
+export type CustodianState = {
+  attested: Record<string, AttestedSample>;
+  pairing: Record<string, PairingDemand>;
+  pairingCleanup: Record<string, PairingCleanup>;
+  lastAddress: Record<string, PrivateAddress>;
+  machines: Record<string, MachineIdentity>;
+  retired: Record<string, { epoch: string; since: number; removed?: boolean }>;
+  presence: Record<string, Presence>;
+  outcomes: Record<string, { outcome: Outcome; acknowledged: boolean }>;
+  sentCommands: Record<string, true>;
+  upgrades: Record<string, { actId: string; predecessor: string; input: OpenAndDispatchInput }>;
+};
+
+export function emptyState(): CustodianState {
+  return {
+    attested: {}, pairing: {}, pairingCleanup: {}, lastAddress: {}, machines: {}, retired: {},
+    presence: {}, outcomes: {}, sentCommands: {}, upgrades: {},
+  };
+}
+
+export type SpanWitness = { span: SpanView; testimony: SupervisorTestimony };
+export type MachineView = {
+  allocation: Allocation | null;
+  identity?: MachineIdentity;
+  spans: SpanView[];
+  address: LaneAddress | null;
+  testimony: SupervisorTestimony | null;
+  testimonyAgeSeconds: number | null;
+  lastAddress: PrivateAddress | null;
+  priorWitnesses?: SpanWitness[];
+  withdrawn?: boolean;
+  retireSignals?: RetireSignal[];
+};
+export type World = {
+  nowMs: number;
+  allocations: Allocation[];
+  withdrawnPrincipals: string[];
+  acts: MemberAct[];
+  composition: CompositionRelease;
+  machines: Record<string, MachineView>;
+  retireSignals: RetireSignal[];
+  state: CustodianState;
+  upgradeEnabled?: boolean;
+  brokerAddress?: string;
+  brokerMachineDomain?: string;
+};
+
+export type Action = { machineKey: string } & (
+  | { kind: "OpenAndDispatch"; input: OpenAndDispatchInput; act: MemberAct; allocation: Allocation; upgradeFrom?: string }
+  | { kind: "Suspend"; taskId: string; basis: SuspensionBasis }
+  | { kind: "Resume"; taskId: string; act: MemberAct }
+  | { kind: "RenewAndResume"; taskId: string; demand: Demand; grantSeconds: number; act: MemberAct }
+  | { kind: "Retire"; taskId: string; cause: RetirementCause; act?: MemberAct; successor?: OpenAndDispatchInput }
+  | { kind: "ClearUpgrade" }
+  | { kind: "AckAct"; actId: string; outcome: Outcome }
+  | { kind: "Pairing"; act: MemberAct; laneTaskId: string; address: LaneAddress }
+  | { kind: "DiscardPairing"; actId: string }
+  | { kind: "DrainPairing"; actId: string; cleanup: PairingCleanup }
+  | { kind: "ObserveRetired"; epoch: string; since: number }
+  | { kind: "Register"; registration: MachineRegistration }
+  | { kind: "RemoveRegistration"; machineName: string }
+  | { kind: "PublishPresence"; presence: Presence }
+  | { kind: "RecordUsage"; key: string; sample: AttestedSample; fact?: CognitionUsageFact }
+  | { kind: "SendCommand"; address: LaneAddress; taskId: string; command: Command }
+);

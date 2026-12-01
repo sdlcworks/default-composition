@@ -1,0 +1,309 @@
+import { SUPERVISOR_PROTOCOL_VERSION } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import { foldUsage, usageKey } from "./attest/usage.ts";
+import {
+  CONFIDENTIAL_INPUT_COGNITION, DEMAND_KIND_MEMBER_ACT, PAIRING_WAIT_SECONDS, POWER_POLICY_REST_HORIZON,
+  POWER_POLICY_SPAN_CEILING, POWER_POLICY_WITNESS_HORIZON, REGISTRATION_RETAIN_SECONDS, WITNESS_STARTUP_GRACE_SECONDS,
+} from "./constants.ts";
+import type {
+  Action, CompositionRelease, MachineIdentity, MachineView, MemberAct, OpenAndDispatchInput, Outcome,
+  Presence, SpanView, Standing, World,
+} from "./model.ts";
+import { machineKey, machineName, reservationKey, sha256hex } from "./names.ts";
+import { readPolicy, type Policy } from "./policy.ts";
+
+const served = { kind: "served" } as const;
+const refused = (name: string): Outcome => ({ kind: "refused", name });
+
+export function keyOf(identity: MachineIdentity): string {
+  return machineKey(identity.organizationId, identity.projectId, identity.principalId);
+}
+
+export function latestSpan(spans: SpanView[]): SpanView | undefined {
+  return spans.reduce<SpanView | undefined>((latest, span) => (
+    !latest || span.spanIndex > latest.spanIndex ? span : latest
+  ), undefined);
+}
+
+function interrupted(span: SpanView): boolean {
+  return span.state === "suspended" || span.state === "disrupted";
+}
+
+function opening(
+  key: string, latest: SpanView | undefined, policy: Policy, composition: CompositionRelease,
+): OpenAndDispatchInput {
+  return {
+    reservationKey: reservationKey(key, (latest?.spanIndex ?? 0) + 1),
+    continuationOf: latest?.taskId ?? null,
+    composition,
+    inputAssignment: { machine_key: key, [POWER_POLICY_REST_HORIZON]: policy.rest_horizon_seconds },
+    confidentialInputNames: [CONFIDENTIAL_INPUT_COGNITION],
+    recoveryGrade: "resumable",
+  };
+}
+
+function selectedRelease(world: World, machine: MachineView, policy: Policy): CompositionRelease | undefined {
+  if (policy.release) {
+    if (policy.release === world.composition.releaseId) return world.composition;
+    return machine.spans.find(span => span.composition.releaseId === policy.release)?.composition;
+  }
+  if (policy.upgrade === "hold") return latestSpan(machine.spans)?.composition ?? world.composition;
+  return world.composition;
+}
+
+function appendLifecycle(
+  actions: Action[], key: string, world: World, machine: MachineView, acts: MemberAct[], latest: SpanView | undefined,
+): void {
+  const allocation = machine.allocation;
+  const identity = allocation ?? machine.identity ?? acts[0];
+  const withdrawn = machine.withdrawn ?? (identity !== undefined && world.withdrawnPrincipals.includes(identity.principalId));
+  const unhandled = acts.filter(act => !Object.hasOwn(world.state.outcomes, act.actId));
+  const retireAct = unhandled.find(act => act.kind === "retire");
+  const policy = allocation && readPolicy(allocation.configuration);
+  const pendingUpgrade = world.state.upgrades[key];
+  const ack = (act: MemberAct, outcome: Outcome): void => {
+    actions.push({ machineKey: key, kind: "AckAct", actId: act.actId, outcome });
+  };
+  const discardPairing = (actId: string): void => {
+    if (Object.hasOwn(world.state.pairing, actId)) actions.push({ machineKey: key, kind: "DiscardPairing", actId });
+  };
+
+  if (withdrawn || retireAct) {
+    if (latest && latest.state !== "terminal") {
+      actions.push({
+        machineKey: key, kind: "Retire", taskId: latest.taskId,
+        cause: withdrawn ? "entitlement-withdrawn" : "member-act", act: retireAct,
+      });
+    } else if (pendingUpgrade) {
+      actions.push({ machineKey: key, kind: "ClearUpgrade" });
+    }
+    for (const act of unhandled) {
+      if (act.kind === "pairing") discardPairing(act.actId);
+      ack(act, act.kind === "retire" ? served : refused(withdrawn ? "not-entitled" : "machine-retiring"));
+    }
+  } else {
+    if (latest?.state === "executing") {
+      const { testimony, testimonyAgeSeconds } = machine;
+      const election = testimony?.restElection;
+      const elapsed = latest.executingSince === null ? 0 : world.nowMs - Date.parse(latest.executingSince);
+      const lapsed = testimony === null
+        ? elapsed > WITNESS_STARTUP_GRACE_SECONDS * 1000
+        : policy && !("refused" in policy) && testimonyAgeSeconds !== null &&
+          testimonyAgeSeconds > policy[POWER_POLICY_WITNESS_HORIZON];
+      if (election || lapsed) {
+        actions.push({ machineKey: key, kind: "Suspend", taskId: latest.taskId, basis: election ? "rest-election" : "witness-lapse" });
+      }
+    }
+
+    let summoned = false;
+    for (const act of unhandled) {
+      if (!allocation || !policy) {
+        discardPairing(act.actId);
+        ack(act, refused("not-entitled"));
+        continue;
+      }
+      if (act.kind === "pairing") {
+        const demand = Object.hasOwn(world.state.pairing, act.actId) ? world.state.pairing[act.actId] : undefined;
+        if (demand && world.nowMs - demand.startedAt >= PAIRING_WAIT_SECONDS * 1000) {
+          discardPairing(act.actId);
+          ack(act, refused("pairing-timeout"));
+        } else if (latest?.state !== "executing" || machine.testimony?.readiness.state !== "ready" ||
+            (demand && demand.laneTaskId !== latest.taskId)) {
+          discardPairing(act.actId);
+          ack(act, refused("machine-not-running"));
+        } else if (machine.address) {
+          actions.push({ machineKey: key, kind: "Pairing", act, laneTaskId: latest.taskId, address: machine.address });
+        }
+        continue;
+      }
+      if (act.kind === "retire") continue;
+      const explicitUpgrade = act.kind === "upgrade";
+      if (explicitUpgrade && !world.upgradeEnabled) {
+        ack(act, refused("upgrade-disabled"));
+        continue;
+      }
+      if (pendingUpgrade && world.upgradeEnabled && !summoned) {
+        if (pendingUpgrade.actId !== act.actId) continue;
+        if (latest?.reservationKey !== pendingUpgrade.input.reservationKey) {
+          if (latest?.state !== "terminal") {
+            actions.push({
+              machineKey: key, kind: "Retire", taskId: pendingUpgrade.predecessor,
+              cause: "upgrade", act, successor: pendingUpgrade.input,
+            });
+          }
+          actions.push({
+            machineKey: key, kind: "OpenAndDispatch", input: pendingUpgrade.input,
+            act, allocation, upgradeFrom: pendingUpgrade.predecessor,
+          });
+        }
+        summoned = true;
+        ack(act, served);
+        continue;
+      }
+      if (summoned || (latest && latest.state !== "terminal" && !interrupted(latest))) {
+        ack(act, explicitUpgrade && !summoned ? refused("machine-not-parked") : served);
+        continue;
+      }
+      if ("refused" in policy) {
+        ack(act, refused(policy.refused));
+        continue;
+      }
+      if (!latest || latest.state === "terminal") {
+        if (explicitUpgrade) {
+          ack(act, refused("machine-not-parked"));
+          continue;
+        }
+        const composition = selectedRelease(world, machine, policy);
+        if (!composition) {
+          ack(act, refused("composition-release-unavailable"));
+          continue;
+        }
+        actions.push({ machineKey: key, kind: "OpenAndDispatch", input: opening(key, latest, policy, composition), act, allocation });
+      } else {
+        const upgrade = world.upgradeEnabled && (explicitUpgrade || policy.upgrade === "on-wake") &&
+          !policy.release && world.composition.releaseId !== latest.composition.releaseId;
+        if (upgrade) {
+          const input = opening(key, latest, policy, world.composition);
+          actions.push(
+            { machineKey: key, kind: "Retire", taskId: latest.taskId, cause: "upgrade", act, successor: input },
+            { machineKey: key, kind: "OpenAndDispatch", input, act, allocation, upgradeFrom: latest.taskId },
+          );
+        } else if (explicitUpgrade) {
+          ack(act, served);
+          continue;
+        } else if (latest.horizonRemainingSeconds === null) {
+          ack(act, refused("horizon-unwitnessed"));
+          continue;
+        } else if (latest.horizonRemainingSeconds > 0) {
+          actions.push({ machineKey: key, kind: "Resume", taskId: latest.taskId, act });
+        } else {
+          actions.push({
+            machineKey: key, kind: "RenewAndResume", taskId: latest.taskId, act,
+            demand: { kind: DEMAND_KIND_MEMBER_ACT, coordinate: act.actId },
+            grantSeconds: policy[POWER_POLICY_SPAN_CEILING],
+          });
+        }
+      }
+      summoned = true;
+      ack(act, served);
+    }
+  }
+
+  for (const act of acts) {
+    const remembered = Object.hasOwn(world.state.outcomes, act.actId) ? world.state.outcomes[act.actId] : undefined;
+    if (remembered && !remembered.acknowledged) ack(act, remembered.outcome);
+  }
+}
+
+function appendPresence(
+  actions: Action[], key: string, world: World, machine: MachineView, identity: MachineIdentity, latest: SpanView, acts: MemberAct[],
+): void {
+  const testimony = machine.testimony;
+  const ready = latest.state === "executing" && testimony?.readiness.state === "ready";
+  const standing: Standing = latest.state === "terminal" ? "retired" :
+    interrupted(latest) ? "resting" : ready ? "running" : "waking";
+  const name = machineName(key);
+  const address = testimony?.readiness.listen ?? machine.lastAddress ?? world.state.lastAddress[key];
+  const retirement = world.state.retired[key];
+  if (standing === "retired" && retirement?.epoch !== latest.reservationKey) {
+    actions.push({ machineKey: key, kind: "ObserveRetired", epoch: latest.reservationKey, since: world.nowMs });
+  }
+  const expired = standing === "retired" && retirement?.epoch === latest.reservationKey &&
+    world.nowMs - retirement.since >= REGISTRATION_RETAIN_SECONDS * 1000;
+  if (expired) {
+    if (!retirement.removed) actions.push({ machineKey: key, kind: "RemoveRegistration", machineName: name });
+  } else if (address) {
+    actions.push({
+      machineKey: key, kind: "Register", registration: {
+        version: 1, machineName: name, organizationId: identity.organizationId, memberPrincipalId: identity.principalId,
+        epoch: latest.reservationKey, standing, private: address,
+      },
+    });
+  }
+
+  const pending = ready && acts.some(act => act.kind === "pairing" && !Object.hasOwn(world.state.outcomes, act.actId));
+  const minted = ready && testimony?.pairing.some(pair => pair.outcome === "minted" &&
+    pair.expiresAt !== null && Date.parse(pair.expiresAt) > world.nowMs);
+  const presence: Presence = {
+    machineName: name, machineKey: key, standing,
+    brokerAddress: world.brokerAddress ?? (world.brokerMachineDomain ? `https://${name}.${world.brokerMachineDomain}` : ""),
+    pairingStanding: pending ? "pending" : minted ? "minted" : "none",
+    wakingProgress: standing === "running" ? "ready" : standing === "waking" ?
+      (latest.state === "executing" ? "booting" : "provisioning") : null,
+  };
+  const last = world.state.presence[key];
+  if (!last || last.standing !== presence.standing || last.pairingStanding !== presence.pairingStanding ||
+      last.wakingProgress !== presence.wakingProgress || last.brokerAddress !== presence.brokerAddress) {
+    actions.push({ machineKey: key, kind: "PublishPresence", presence });
+  }
+}
+
+export function commandReceiptKey(taskId: string, commandId: string): string {
+  return JSON.stringify([taskId, commandId]);
+}
+
+export function decide(world: World): Action[] {
+  const actions: Action[] = [];
+  const allocations = new Map(world.allocations.map(allocation => [keyOf(allocation), allocation]));
+  const acts = new Map<string, MemberAct[]>();
+  const seen = new Set<string>();
+  for (const act of world.acts) {
+    if (seen.has(act.actId)) continue;
+    seen.add(act.actId);
+    const key = keyOf(act);
+    const existing = acts.get(key) ?? [];
+    existing.push(act);
+    acts.set(key, existing);
+  }
+
+  const keys = new Set([...Object.keys(world.machines), ...allocations.keys(), ...acts.keys()]);
+  for (const key of [...keys].sort()) {
+    const machineActs = [...(acts.get(key) ?? [])].sort((a, b) => a.at.localeCompare(b.at) || a.actId.localeCompare(b.actId));
+    const machine: MachineView = world.machines[key] ?? {
+      allocation: allocations.get(key) ?? null, spans: [], address: null, testimony: null,
+      testimonyAgeSeconds: null, lastAddress: null,
+    };
+    const latest = latestSpan(machine.spans);
+    appendLifecycle(actions, key, world, machine, machineActs, latest);
+    const identity = machine.allocation ?? machine.identity ?? world.state.machines[key] ?? machineActs[0];
+    if (latest && identity) appendPresence(actions, key, world, machine, identity, latest, machineActs);
+
+    if (identity) {
+      const witnesses = [...(machine.priorWitnesses ?? [])];
+      if (latest && machine.testimony) witnesses.push({ span: latest, testimony: machine.testimony });
+      for (const { span, testimony } of witnesses) {
+        const prev = world.state.attested;
+        const { facts, next } = foldUsage(prev, testimony, { ...identity, machineTaskSpan: span.reservationKey });
+        const byKey = new Map(facts.map(fact => [usageKey(fact.machineTaskSpan, fact.instanceId), fact]));
+        for (const [sampleKey, sample] of Object.entries(next)) {
+          if (prev[sampleKey] !== sample) {
+            actions.push({ machineKey: key, kind: "RecordUsage", key: sampleKey, sample, fact: byKey.get(sampleKey) });
+          }
+        }
+      }
+    }
+    if (latest?.state === "executing" && machine.address && machine.testimony) {
+      const instances = machine.testimony.cognition.instances;
+      for (const signal of machine.retireSignals ?? world.retireSignals) {
+        if (signal.specification !== "provided_cognition" ||
+            !instances.some(instance => instance.providerKey === signal.provider && instance.status !== "retired")) continue;
+        const commandId = sha256hex(["retire", signal.provider, signal.withdrawnRevision].join("\0"));
+        if (world.state.sentCommands[commandReceiptKey(latest.taskId, commandId)]) continue;
+        actions.push({
+          machineKey: key, kind: "SendCommand", address: machine.address, taskId: latest.taskId,
+          command: { version: SUPERVISOR_PROTOCOL_VERSION, commandId, kind: "retire-provider-instance", providerKey: signal.provider },
+        });
+      }
+    }
+  }
+
+  for (const actId of Object.keys(world.state.pairing).sort()) {
+    const demand = world.state.pairing[actId];
+    if (!seen.has(actId) && world.nowMs - demand.startedAt >= PAIRING_WAIT_SECONDS * 1000) {
+      actions.push({ machineKey: "", kind: "DiscardPairing", actId });
+    }
+  }
+  for (const actId of Object.keys(world.state.pairingCleanup).sort()) {
+    actions.push({ machineKey: "", kind: "DrainPairing", actId, cleanup: world.state.pairingCleanup[actId] });
+  }
+  return actions;
+}
