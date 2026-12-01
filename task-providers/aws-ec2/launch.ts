@@ -17,8 +17,11 @@ import {
   putAwsObjectImmutable,
   selectRunner,
   sha256,
-  stageAwsDelivery,
+  stagePreparedAwsDelivery,
+  stateAssociation,
+  type AwsRunCarriageState,
 } from "../aws-common";
+import { ordinaryEc2Input, packageEc2Program } from "./delivery";
 import { awsCloudInitProgram, awsGuestCarriageProgram } from "./guest";
 import type { AwsEc2Dependencies } from "./index";
 import type { AwsEc2AllocationState, AwsEc2Configuration, AwsEc2Credentials, AwsEc2RunState } from "./schemas";
@@ -37,18 +40,18 @@ function ebsShape(volume: AwsEc2Configuration["rootVolume"] | Extract<AwsEc2Conf
   };
 }
 
-export function buildRunInstancesInput(context: Context, carriagePrefix: string): RunInstancesCommandInput {
+export function buildRunInstancesInput(context: Context, carriage: Pick<AwsRunCarriageState, "runPrefix" | "archiveSha256" | "treeSha256">): RunInstancesCommandInput {
   const configuration = context.configuration;
   const allocation = context.allocationState!;
   const clientToken = sha256(`sdlc-task-ec2-v1\0${context.runId}`);
-  const tags = [sha256(context.runId), allocation.configurationDigest, context.definition.content.archiveSha256, context.definition.content.treeSha256, clientToken].map((Value, index) => ({ Key: protectedTagKeys[index], Value }));
+  const tags = [sha256(context.runId), allocation.configurationDigest, carriage.archiveSha256, carriage.treeSha256, clientToken].map((Value, index) => ({ Key: protectedTagKeys[index], Value }));
   const blockDeviceMappings: NonNullable<RunInstancesCommandInput["BlockDeviceMappings"]> = [{
     DeviceName: allocation.image.rootDeviceName,
     Ebs: { ...ebsShape(configuration.rootVolume), DeleteOnTermination: true },
   }];
   if (configuration.attachedVolume.mode === "create-per-run")
     blockDeviceMappings.push({ DeviceName: configuration.attachedVolume.deviceName, Ebs: { ...ebsShape(configuration.attachedVolume), ...(configuration.attachedVolume.snapshotId === null ? {} : { SnapshotId: configuration.attachedVolume.snapshotId }), DeleteOnTermination: configuration.attachedVolume.deleteOnRetire } });
-  const userData = awsCloudInitProgram(configuration, carriagePrefix).replace("__ARCHIVE_SHA256__", context.definition.content.archiveSha256);
+  const userData = awsCloudInitProgram(configuration, carriage.runPrefix).replace("__ARCHIVE_SHA256__", carriage.archiveSha256);
   return {
     ImageId: configuration.machine.imageId,
     InstanceType: configuration.machine.instanceType as any,
@@ -102,8 +105,26 @@ export function createLaunch(dependencies: AwsEc2Dependencies) {
       return { ...base, outcome: taskProviderRefusal("ec2-allocation-state-required", null) };
     try {
       const runner = selectRunner(context.configuration.machine.architecture, context.runners);
-      const carriage = context.runState?.carriage ?? await stageAwsDelivery({ s3: dependencies.s3, carriage: context.configuration.statusCarriage, runId: context.runId, configuration: context.configuration, definition: context.definition, inputDocument: context.inputDocument, runner, guestProgram: awsGuestCarriageProgram(context.configuration), fetchContent: dependencies.fetchContent });
-      const input = buildRunInstancesInput(context, carriage.runPrefix);
+      let carriage = context.runState?.carriage;
+      if (!carriage) {
+        const { archive, archiveSha256, treeSha256 } = packageEc2Program(
+          context.definition.program, context.configuration.statusCarriage.maximumObjectBytes,
+        );
+        carriage = await stagePreparedAwsDelivery({
+          s3: dependencies.s3,
+          carriage: context.configuration.statusCarriage,
+          runId: context.runId,
+          configuration: context.configuration,
+          content: { archiveSha256, treeSha256, entry: context.definition.entry.flakeSelector },
+          archive,
+          inputDocument: ordinaryEc2Input(context.inputDocument, context.definition.meta.confidentialInputPaths),
+          maximumOutputBytes: context.runners.maximumOutputBytes,
+          runner,
+          guestProgram: awsGuestCarriageProgram(context.configuration),
+          fetchContent: dependencies.fetchContent,
+        });
+      }
+      const input = buildRunInstancesInput(context, carriage);
       let output: any;
       try {
         output = await dependencies.ec2.send(new RunInstancesCommand(input));
@@ -148,7 +169,7 @@ export function createLaunch(dependencies: AwsEc2Dependencies) {
       instance = described.Reservations?.[0]?.Instances?.[0];
       if (attachedVolumeId && !instance?.BlockDeviceMappings?.some((mapping: any) => mapping.Ebs?.VolumeId === attachedVolumeId))
         return { ...base, outcome: taskProviderRefusal("ec2-attached-volume-association-conflict", awsNativeJSON(described)) };
-      const association = { runDigest: sha256(context.runId), configurationDigest: context.allocationState.configurationDigest, archiveSha256: context.definition.content.archiveSha256, treeSha256: context.definition.content.treeSha256, runnerSha256: runner.sha256 };
+      const association = stateAssociation(carriage);
       await putAwsObjectImmutable(dependencies.s3, { bucket: carriage.bucket, runPrefix: carriage.runPrefix, maximumObjectBytes: context.configuration.statusCarriage.maximumObjectBytes }, "launch-ready.json", new TextEncoder().encode(canonical({ instanceId, rootVolumeId, attachedVolumeId })), association);
       const state = String(instance?.State?.Name ?? "pending") as AwsEc2RunState["lastProviderState"];
       const runState: AwsEc2RunState = { version: 1, configurationDigest: context.allocationState.configurationDigest, clientToken: input.ClientToken!, instanceId, rootVolumeId, attachedVolumeId, attachedVolumeOwnership: ownership, carriage, launchAssociationDigest: sha256(canonical({ instanceId, rootVolumeId, attachedVolumeId, clientToken: input.ClientToken })), lastProviderState: state, pauseWitnessedAt: null, commandSequence: 0 };

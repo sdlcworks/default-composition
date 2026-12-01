@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "target": "ES2022" },
+  "include": ["./*.ts", "../aws-common.ts", "../scenario.ts"],
+  "exclude": ["./claims-driver.ts"]
+}

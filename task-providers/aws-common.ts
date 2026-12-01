@@ -340,12 +340,13 @@ export function awsDeliverySha256(delivery: Uint8Array): string {
 
 export function awsDeliveryDocument(
   runId: string,
-  content: TaskDefinitionRuntime["content"],
+  content: { archiveSha256: string; treeSha256: string } & ({ uri: string } | { entry: string }),
   inputDocument: JSONValue,
   runnerSha256: string,
   bucket: string,
   runPrefix: string,
   association: AwsObjectAssociation,
+  maximumOutputBytes?: number,
 ): Uint8Array {
   return encoder.encode(
     canonical({
@@ -354,27 +355,42 @@ export function awsDeliveryDocument(
       content,
       inputDocument,
       runnerSha256,
+      ...(maximumOutputBytes === undefined ? {} : { maximumOutputBytes }),
       carriage: { bucket, runPrefix, association },
     }),
   );
 }
 
-export async function stageAwsDelivery(args: {
+type AwsDeliveryStaging = {
   s3: S3Sender;
   carriage: AwsStatusCarriage;
   runId: string;
   configuration: unknown;
-  definition: TaskDefinitionRuntime;
   inputDocument: JSONValue;
   runner: { path: string; sha256: string };
   guestProgram: Uint8Array;
   fetchContent: (uri: string) => Promise<Uint8Array>;
+};
+
+export async function stageAwsDelivery(args: AwsDeliveryStaging & {
+  definition: TaskDefinitionRuntime | { content: { uri: string; archiveSha256: string; treeSha256: string } };
+}): Promise<AwsRunCarriageState> {
+  if (!("content" in args.definition))
+    throw taskProviderRefusal("task-archive-required", null);
+  const content = args.definition.content;
+  return stagePreparedAwsDelivery({ ...args, content, archive: await args.fetchContent(content.uri) });
+}
+
+export async function stagePreparedAwsDelivery(args: AwsDeliveryStaging & {
+  content: Parameters<typeof awsDeliveryDocument>[1];
+  archive: Uint8Array;
+  maximumOutputBytes?: number;
 }): Promise<AwsRunCarriageState> {
   const carriage = AwsStatusCarriageSchema.parse(args.carriage);
-  const archive = await args.fetchContent(args.definition.content.uri);
+  const { archive, content } = args;
   if (archive.byteLength > carriage.maximumObjectBytes)
     throw taskProviderRefusal("aws-object-too-large", null);
-  if (sha256(archive) !== args.definition.content.archiveSha256)
+  if (sha256(archive) !== content.archiveSha256)
     throw taskProviderRefusal("task-archive-digest-mismatch", null);
   const runner = await args.fetchContent(args.runner.path);
   if (runner.byteLength > carriage.maximumObjectBytes)
@@ -387,18 +403,19 @@ export async function stageAwsDelivery(args: {
   const association: AwsObjectAssociation = {
     runDigest,
     configurationDigest,
-    archiveSha256: args.definition.content.archiveSha256,
-    treeSha256: args.definition.content.treeSha256,
+    archiveSha256: content.archiveSha256,
+    treeSha256: content.treeSha256,
     runnerSha256: args.runner.sha256,
   };
   const delivery = awsDeliveryDocument(
     args.runId,
-    args.definition.content,
+    content,
     args.inputDocument,
     args.runner.sha256,
     carriage.bucket,
     runPrefix,
     association,
+    args.maximumOutputBytes,
   );
   const location = {
     bucket: carriage.bucket,
@@ -413,8 +430,8 @@ export async function stageAwsDelivery(args: {
     version: 1,
     bucket: carriage.bucket,
     runPrefix,
-    archiveSha256: args.definition.content.archiveSha256,
-    treeSha256: args.definition.content.treeSha256,
+    archiveSha256: content.archiveSha256,
+    treeSha256: content.treeSha256,
     runnerSha256: args.runner.sha256,
     deliverySha256: awsDeliverySha256(delivery),
     lastEnvironmentSequence: 0,
@@ -429,7 +446,7 @@ const emptyEnvironmentStatus: EnvironmentStatusReport = {
   commandAcknowledgements: [],
 };
 
-function stateAssociation(state: AwsRunCarriageState): AwsObjectAssociation {
+export function stateAssociation(state: AwsRunCarriageState): AwsObjectAssociation {
   const segments = state.runPrefix.split("/");
   const relationshipIndex = segments.lastIndexOf("relationships");
   const runIndex = segments.lastIndexOf("runs");

@@ -12,6 +12,7 @@ import * as awsCodeBuildLaunch from "../aws-codebuild/launch";
 import * as awsCodeBuildLifecycle from "../aws-codebuild/lifecycle";
 import * as awsCodeBuildQualification from "../aws-codebuild/qualification";
 import * as awsCodeBuildRecovery from "../aws-codebuild/recovery";
+import * as awsEc2Delivery from "../aws-ec2/delivery";
 import * as awsEc2Guest from "../aws-ec2/guest";
 import * as awsEc2Launch from "../aws-ec2/launch";
 import * as awsEc2Lifecycle from "../aws-ec2/lifecycle";
@@ -143,7 +144,7 @@ const leafDerivations: Record<string, LeafDerivation> = {
 const awsLeafModules: Record<"aws-lambda" | "aws-codebuild" | "aws-ec2", Array<Record<string, unknown>>> = {
   "aws-lambda": [awsLambdaQualification, awsLambdaLifecycle],
   "aws-codebuild": [awsCodeBuildBuildspec, awsCodeBuildLaunch, awsCodeBuildLifecycle, awsCodeBuildQualification, awsCodeBuildRecovery],
-  "aws-ec2": [awsEc2Guest, awsEc2Launch, awsEc2Lifecycle, awsEc2Provision],
+  "aws-ec2": [awsEc2Delivery, awsEc2Guest, awsEc2Launch, awsEc2Lifecycle, awsEc2Provision],
 };
 
 function awsLeafHelper(name: string): { helper: (...args: any[]) => unknown; inputs: string[] } | null {
@@ -194,11 +195,11 @@ function validateDerivedMatcher(matcher: Record<string, unknown>, path: string, 
   if (!required) { errors.push(`${path}: derived name refused`); return; }
   if (!object(matcher.inputs) || !isDeepStrictEqual(Object.keys(matcher.inputs).sort(), [...required].sort())) { errors.push(`${path}: derived inputs refused`); return; }
   if (name === "recorded-body" && !/^acts\[\d+\]\.expectedWorld\.requests(?:\[\d+\])?(?:\.|$)/.test(path)) errors.push(`${path}: recorded-body matcher location refused`);
-  if (name === "aws-delivery-document" && !(/\.inputs\.(?:bytes|delivery)$/.test(path) || /\.\$resolve$/.test(path))) errors.push(`${path}: aws-delivery-document location refused`);
+  if (["aws-delivery-document", "aws-ec2-ec2DeliveryDocument"].includes(name) && !(/\.inputs\.(?:bytes|delivery)$/.test(path) || /\.\$resolve$/.test(path))) errors.push(`${path}: aws-delivery-document location refused`);
   for (const [inputName, input] of Object.entries(matcher.inputs)) {
     if (!object(input) || !["literal", "binding", "account", "runner-file", "task-archive", "slice", "derived"].includes(String(input.kind))) { errors.push(`${path}.inputs.${inputName}: derived input refused`); continue; }
     if (input.kind === "derived") {
-      if (input.name !== "aws-delivery-document" || !((name === "recorded-body" && inputName === "bytes") || (name === "aws-delivery-sha256" && inputName === "delivery"))) errors.push(`${path}.inputs.${inputName}: nested derivation refused`);
+      if (!["aws-delivery-document", "aws-ec2-ec2DeliveryDocument"].includes(String(input.name)) || !((name === "recorded-body" && inputName === "bytes") || (name === "aws-delivery-sha256" && inputName === "delivery"))) errors.push(`${path}.inputs.${inputName}: nested derivation refused`);
       validateDerivedMatcher(input, `${path}.inputs.${inputName}`, errors);
       continue;
     }
@@ -285,6 +286,17 @@ function materializeTaskContent(taskContent: TaskContent, id: string, root: stri
   if (captured.archiveSha256 !== taskContent.archiveSha256 || captured.treeSha256 !== taskContent.treeSha256) throw new Error(`task-content-digest-mismatch:expected=${taskContent.archiveSha256}/${taskContent.treeSha256}:observed=${captured.archiveSha256}/${captured.treeSha256}`);
   const archivePath = join(output, captured.locator);
   return { uri: pathToFileURL(archivePath).href, archive: readFileSync(archivePath) };
+}
+
+function materializeEc2ScenarioContent(taskContent: TaskContent, root: string) {
+  const { "flake.nix": flakeNix, "flake.lock": flakeLock, ...files } = taskContent.files;
+  const entryFiles = Object.entries(files).map(([path, content]) => ({ path, content }));
+  const content = awsEc2Delivery.packageEc2Program({ flakeNix: flakeNix!, flakeLock: flakeLock!, entryFiles }, 16_777_216);
+  if (content.archiveSha256 !== taskContent.archiveSha256 || content.treeSha256 !== taskContent.treeSha256)
+    throw new Error("ec2-scenario-content-digest-mismatch");
+  const archivePath = join(root, "task.archive");
+  writeFileSync(archivePath, content.archive);
+  return { uri: pathToFileURL(archivePath).href, archive: content.archive };
 }
 
 function invokeHost(host: string, workRoot: string, demand: unknown): Promise<Account> {
@@ -393,7 +405,9 @@ async function compare(expected: unknown, actual: unknown, path: string, anchor:
 
 export async function executeDescriptor(build: Build, descriptor: ProviderScenarioDescriptor): Promise<string | null> {
   const root = mkdtempSync(join(build.root, `${descriptor.id}-`));
-  const taskContent = materializeTaskContent(descriptor.taskContent, descriptor.id, root);
+  const taskContent = descriptor.providerMember === "aws-ec2"
+    ? materializeEc2ScenarioContent(descriptor.taskContent, root)
+    : materializeTaskContent(descriptor.taskContent, descriptor.id, root);
   const seedBindings: Record<string, unknown> = { "built-realization": build.realizations[descriptor.providerMember], "task-content-uri": taskContent.uri, "linux-amd64-runner-path": build.runners.amd64, "linux-amd64-runner-sha256": sha256(readFileSync(build.runners.amd64)), "linux-arm64-runner-path": build.runners.arm64, "linux-arm64-runner-sha256": sha256(readFileSync(build.runners.arm64)) };
   const worldSeed = structuredClone(descriptor.world);
   const world = worldSeed.kind === "aws-http" ? await startAwsHttpWorld(worldSeed) : await startKubernetesHttpsWorld(worldSeed);

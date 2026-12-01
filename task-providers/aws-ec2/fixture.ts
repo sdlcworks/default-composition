@@ -6,7 +6,7 @@ import type {
 } from "../scenario";
 import type { TaskProviderAct } from "@sdlcworks/components/task";
 import { canonical, sha256 } from "../aws-common";
-import { awsEc2ScenarioTaskContent } from "./scenario-task-content";
+import { awsEc2ScenarioProgram, awsEc2ScenarioTaskContent } from "./scenario-task-content";
 import { awsGuestCarriageProgram } from "./guest";
 import type { AwsEc2Configuration } from "./schemas";
 
@@ -170,7 +170,6 @@ export async function runLaunchFixtureChecks(): Promise<void> {
   const configuration = validAwsEc2Configuration();
   const context = {
     runId: "fixture-run",
-    definition: { content: { archiveSha256: "a".repeat(64), treeSha256: "b".repeat(64) } },
     configuration,
     allocationState: {
       configurationDigest: "c".repeat(64),
@@ -179,15 +178,16 @@ export async function runLaunchFixtureChecks(): Promise<void> {
       instanceProfileArn: configuration.machine.instanceProfileArn,
     },
   } as any;
-  const first = buildRunInstancesInput(context, "prefix");
-  const replay = buildRunInstancesInput(context, "prefix");
+  const carriage = { runPrefix: "prefix", archiveSha256: "a".repeat(64), treeSha256: "b".repeat(64) };
+  const first = buildRunInstancesInput(context, carriage);
+  const replay = buildRunInstancesInput(context, carriage);
   if (JSON.stringify(first) !== JSON.stringify(replay)) throw new Error("launch-not-deterministic");
   if (first.MinCount !== 1 || first.MaxCount !== 1 || first.HibernationOptions?.Configured !== true)
     throw new Error("launch-shape");
   if (JSON.stringify(first).includes("secretAccessKey")) throw new Error("credential-leak");
   for (const attachedVolume of attachedVolumeFixtures) {
     context.configuration = validAwsEc2Configuration(attachedVolume);
-    const input = buildRunInstancesInput(context, "prefix");
+    const input = buildRunInstancesInput(context, carriage);
     const expected = attachedVolume.mode === "create-per-run" ? 2 : 1;
     if (input.BlockDeviceMappings?.length !== expected) throw new Error("volume-mapping");
   }
@@ -294,12 +294,8 @@ function demand(
     act,
     runId: `scenario-${id}`,
     definition: {
-      address: { bundleIdentity: "scenario-bundle", member: "scenario-task" },
-      content: {
-        uri: artifact("task-content-uri"),
-        archiveSha256: awsEc2ScenarioTaskContent.archiveSha256,
-        treeSha256: awsEc2ScenarioTaskContent.treeSha256,
-      },
+      name: "scenario-task",
+      program: awsEc2ScenarioProgram,
       entry: { flakeSelector: awsEc2ScenarioTaskContent.entry },
       schemas: {
         input: { type: "object", additionalProperties: true },
@@ -729,14 +725,15 @@ const runPrefixDerived = (id: string, configuration: AwsEc2Configuration | Scena
     runDigest: literal(runDigestValue(id)),
   });
 const deliveryDocumentDerived = (id: string, configuration: AwsEc2Configuration | ScenarioBinding) =>
-  derived("aws-delivery-document", {
+  derived("aws-ec2-ec2DeliveryDocument", {
     runId: literal(`scenario-ec2-${id}`),
     content: literal({
-      uri: resolve(artifact("task-content-uri")),
+      entry: awsEc2ScenarioTaskContent.entry,
       archiveSha256: awsEc2ScenarioTaskContent.archiveSha256,
       treeSha256: awsEc2ScenarioTaskContent.treeSha256,
     }),
     inputDocument: literal({ scenario: `ec2-${id}` }),
+    maximumOutputBytes: literal(1_048_576),
     runnerSha256: { kind: "binding", binding: artifact("linux-amd64-runner-sha256") },
     bucket: literal("task-evidence"),
     runPrefix: literal(resolve(runPrefixDerived(id, configuration))),

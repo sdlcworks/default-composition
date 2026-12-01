@@ -4,9 +4,9 @@ import { awsEc2ScenarioCatalogue } from "./aws-ec2/fixture";
 import { awsLambdaScenarioCatalogue } from "./aws-lambda/claims";
 import { awsCodeBuildScenarioCatalogue } from "./aws-codebuild/claims";
 import { kubernetesScenarioCatalogue } from "./kubernetes/claims";
-import { buildProviderHarness, inspectCatalogues, validateScenarioDescriptor } from "./test-support/built-provider-harness";
+import { buildProviderHarness, inspectCatalogues } from "./test-support/built-provider-harness";
 
-const catalogues = [awsEc2ScenarioCatalogue.filter((descriptor) => validateScenarioDescriptor(descriptor).length === 0), awsLambdaScenarioCatalogue, awsCodeBuildScenarioCatalogue, kubernetesScenarioCatalogue];
+const catalogues = [awsEc2ScenarioCatalogue, awsLambdaScenarioCatalogue, awsCodeBuildScenarioCatalogue, kubernetesScenarioCatalogue];
 
 test("the authored infra bundle exposes and executes every committed provider scenario", { timeout: 1_800_000 }, async () => {
   const harness = buildProviderHarness();

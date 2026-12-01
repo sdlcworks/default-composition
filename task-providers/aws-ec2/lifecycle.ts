@@ -93,8 +93,8 @@ export async function readScopedInstance(
     attachedMatches &&
     tags[protectedTags.run] === sha256(context.runId) &&
     tags[protectedTags.configuration] === runState.configurationDigest &&
-    tags[protectedTags.archive] === context.definition.content.archiveSha256 &&
-    tags[protectedTags.tree] === context.definition.content.treeSha256 &&
+    tags[protectedTags.archive] === runState.carriage.archiveSha256 &&
+    tags[protectedTags.tree] === runState.carriage.treeSha256 &&
     tags[protectedTags.token] === runState.clientToken;
   return exact ? { kind: "found", output, instance } : { kind: "conflict", native: nativeJSON(output) };
 }
