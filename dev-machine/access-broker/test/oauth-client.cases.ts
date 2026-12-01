@@ -5,10 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { loadConfig } from "../src/config.ts";
 import { discover } from "../src/discovery.ts";
-import { GrantEnded, OAuthRefused, PlatformOAuth, PlatformUnavailable, refresh } from "../src/oauth.ts";
+import { GrantEnded, OAuthRefused, PlatformUnavailable, refresh } from "../src/oauth.ts";
 import { createPkce } from "../src/pkce.ts";
 import { resolvePrincipal } from "../src/principal.ts";
-import { ensureClient, fileClientStore } from "../src/registration.ts";
+import { ensureClient, fileClientStore, PlatformOAuth } from "../src/registration.ts";
 import { ACCESS_TOKEN, platformEnv, platformFixture, PRINCIPAL, REFRESH_TOKEN } from "./platform-fixture.ts";
 
 test("discovery reads both metadata documents and refuses non-loopback HTTP endpoints", async (t) => {

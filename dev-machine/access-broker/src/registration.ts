@@ -2,7 +2,8 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrokerConfig } from "./config.ts";
 import { BROKER_CALLBACK_PATH, BROKER_CLIENT_NAME } from "./constants.ts";
-import { platformRequest, type Discovered } from "./discovery.ts";
+import { discover, platformRequest, type Discovered } from "./discovery.ts";
+import { authorizeUrl, exchangeCode, OAuthRefused, PlatformUnavailable, refresh, REFRESH_GRANT_TYPE, type TokenSet } from "./oauth.ts";
 import { randomToken } from "./pkce.ts";
 
 export type ClientRecord = { clientId: string; redirectUri: string; registeredAt: string };
@@ -66,7 +67,7 @@ export async function ensureClient(
       body: JSON.stringify({
         client_name: BROKER_CLIENT_NAME,
         redirect_uris: [redirectUri],
-        grant_types: ["authorization_code", "refresh_token"],
+        grant_types: ["authorization_code", REFRESH_GRANT_TYPE],
         response_types: ["code"],
         token_endpoint_auth_method: "none",
         scope: config.oauthScope,
@@ -80,4 +81,84 @@ export async function ensureClient(
   const record = { clientId, redirectUri, registeredAt: new Date().toISOString() };
   await store.write(record);
   return record;
+}
+
+export class PlatformOAuth {
+  private readonly config: BrokerConfig;
+  private readonly fetch: typeof globalThis.fetch;
+  private discovered: Discovered;
+  private client: ClientRecord;
+  private recovery?: Promise<void>;
+
+  private constructor(config: BrokerConfig, fetch: typeof globalThis.fetch, discovered: Discovered, client: ClientRecord) {
+    this.config = config;
+    this.fetch = fetch;
+    this.discovered = discovered;
+    this.client = client;
+  }
+
+  static async start(config: BrokerConfig, fetch = globalThis.fetch): Promise<PlatformOAuth> {
+    const discovered = await discover(config.platformOrigin, fetch);
+    const client = await ensureClient(config, discovered, fileClientStore(config.stateDir), fetch);
+    return new PlatformOAuth(config, fetch, discovered, client);
+  }
+
+  authorize(state: string, challenge: string): { clientId: string; url: string } {
+    const { clientId, redirectUri } = this.client;
+    return {
+      clientId,
+      url: authorizeUrl({
+        endpoint: this.discovered.authorizationEndpoint,
+        clientId, redirectUri,
+        scope: this.config.oauthScope,
+        state, challenge,
+        resource: this.discovered.resource,
+      }),
+    };
+  }
+
+  async exchange(clientId: string, code: string, verifier: string): Promise<TokenSet> {
+    if (clientId !== this.client.clientId) throw new OAuthRefused("invalid_client");
+    try {
+      return await exchangeCode({
+        tokenEndpoint: this.discovered.tokenEndpoint, resource: this.discovered.resource,
+        clientId, redirectUri: this.client.redirectUri, code, verifier,
+      }, this.fetch);
+    } catch (error) {
+      if (error instanceof OAuthRefused && error.code === "invalid_client") await this.recover(clientId);
+      throw error;
+    }
+  }
+
+  async refresh(clientId: string, refreshToken: string): Promise<TokenSet> {
+    if (clientId !== this.client.clientId) throw new PlatformUnavailable();
+    try {
+      return await refresh({
+        tokenEndpoint: this.discovered.tokenEndpoint, resource: this.discovered.resource,
+        clientId, refreshToken,
+      }, this.fetch);
+    } catch (error) {
+      if (error instanceof OAuthRefused && error.code === "invalid_client") await this.recover(clientId);
+      throw error;
+    }
+  }
+
+  private async recover(rejectedClientId: string): Promise<void> {
+    if (this.client.clientId !== rejectedClientId) return;
+    this.recovery ??= this.replaceClient(rejectedClientId).finally(() => { this.recovery = undefined; });
+    await this.recovery;
+  }
+
+  private async replaceClient(rejectedClientId: string): Promise<void> {
+    try {
+      const discovered = await discover(this.config.platformOrigin, this.fetch);
+      const client = await ensureClient(
+        this.config, discovered, fileClientStore(this.config.stateDir), this.fetch, rejectedClientId,
+      );
+      this.discovered = discovered;
+      this.client = client;
+    } catch {
+      throw new PlatformUnavailable();
+    }
+  }
 }

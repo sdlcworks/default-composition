@@ -28,7 +28,10 @@ test("broker configuration requires every setting and validates origins, ports a
     BROKER_TRUSTED_FRONT_CIDRS: "10.0.0.0/33",
     BROKER_CONSOLE_MACHINE_URL: "https://console.example.test/machines",
   };
-  for (const [key, value] of Object.entries(invalid)) {
+  for (const [key, value] of [...Object.entries(invalid),
+    ["BROKER_APEX_ORIGIN", "https:broker.example.test"],
+    ["BROKER_CONSOLE_MACHINE_URL", "https://console.example.test/\n{machineName}"],
+  ]) {
     assert.throws(() => loadConfig(brokerEnv({ [key]: value })), new ConfigError(key));
   }
 });

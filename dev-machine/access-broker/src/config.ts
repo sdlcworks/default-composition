@@ -1,5 +1,5 @@
 import { BlockList, isIP } from "node:net";
-import { MACHINE_NAME_PATTERN, OAUTH_SCOPE_ENV } from "./constants.ts";
+import { BEARER_TOKEN_PATTERN, MACHINE_NAME_PATTERN, OAUTH_SCOPE_ENV } from "./constants.ts";
 
 export class ConfigError extends Error {
   constructor(key: string) {
@@ -27,6 +27,7 @@ export function isLoopback(url: URL): boolean {
 }
 
 function origin(value: string, allowLoopback: boolean): string | undefined {
+  if (!/^https?:\/\//i.test(value) || /[\x00-\x20\x7f]/.test(value)) return;
   const url = URL.parse(value);
   if (!url || url.href !== `${url.origin}/`) return;
   if (url.protocol === "https:" || (allowLoopback && url.protocol === "http:" && isLoopback(url))) {
@@ -56,7 +57,7 @@ function frontTrust(value: string): BrokerConfig["isTrustedFront"] | undefined {
 }
 
 function consoleTemplate(value: string): string | undefined {
-  if (!value.includes("{machineName}")) return;
+  if (!/^https:\/\//i.test(value) || /[\x00-\x20\x7f]/.test(value) || !value.includes("{machineName}")) return;
   const url = URL.parse(value.replaceAll("{machineName}", "machine"));
   if (url?.protocol === "https:" && !url.username && !url.password) return value;
 }
@@ -87,7 +88,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): BrokerConfig {
     stateDir: required("BROKER_STATE_DIR", (value) => value.includes("\0") ? undefined : value),
     listenPort,
     adminListenPort,
-    adminToken: required("BROKER_ADMIN_TOKEN", (value) => /^[A-Za-z0-9._~+\/-]+=*$/.test(value) ? value : undefined),
+    adminToken: required("BROKER_ADMIN_TOKEN", (value) => BEARER_TOKEN_PATTERN.test(value) ? value : undefined),
     isTrustedFront: required("BROKER_TRUSTED_FRONT_CIDRS", frontTrust),
     consoleMachineUrl: required("BROKER_CONSOLE_MACHINE_URL", consoleTemplate),
   };

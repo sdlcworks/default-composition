@@ -1,3 +1,6 @@
 // sdlc:claim node:machine-access-broker
 import "./registration.cases.ts";
 import "./oauth-client.cases.ts";
+import "./admission.cases.ts";
+import "./sessions.cases.ts";
+import "./forwarding.cases.ts";

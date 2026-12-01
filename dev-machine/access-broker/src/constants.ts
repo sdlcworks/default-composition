@@ -15,6 +15,7 @@ export const BROKER_HANDOFF_PATH = "/_broker/session";
 export const RENEWAL_SKEW_SECONDS = 60;
 export const CALLBACK_RELAY_PATH = "/.sdlcworks/callback";
 export const REGISTRATION_PATH_PREFIX = "/registrations/";
+export const BEARER_TOKEN_PATTERN = /^[A-Za-z0-9._~+\/-]+=*$/;
 export const MACHINE_NAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 export const UPGRADE_IDLE_TIMEOUT_SECONDS = 3600;
 export const UPSTREAM_CONNECT_TIMEOUT_MILLISECONDS = 5000;
