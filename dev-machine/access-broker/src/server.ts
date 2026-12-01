@@ -62,8 +62,8 @@ function uniqueParam(query: URLSearchParams, name: string): string | undefined {
   if (values.length === 1 && values[0]) return values[0];
 }
 
-function targetFor(registration: MachineRegistration, path: string): PrivateTarget {
-  const { host, adePort, relayPort } = registration.private;
+function targetFor(address: NonNullable<MachineRegistration["private"]>, path: string): PrivateTarget {
+  const { host, adePort, relayPort } = address;
   return { host, port: path === CALLBACK_RELAY_PATH ? relayPort : adePort };
 }
 
@@ -144,10 +144,10 @@ export function createPublicServer(
     if (!admitsPrincipal(registration, session.principalId)) return WRONG_MEMBER;
 
     const conveyance = redirect(config.consoleMachineUrl.replaceAll("{machineName}", machineName));
-    if (registration.standing !== "running") return conveyance;
+    if (registration.standing !== "running" || !registration.private) return conveyance;
     return {
       session,
-      target: targetFor(registration, destination.path),
+      target: targetFor(registration.private, destination.path),
       forward: {
         host: origin.host, protocol: origin.protocol,
         isCredential: (value) => value === session.id || value === session.handoffTicket

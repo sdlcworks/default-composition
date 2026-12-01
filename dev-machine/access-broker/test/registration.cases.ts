@@ -48,7 +48,7 @@ test("the broker recognizes configured IPv4 and IPv6 front addresses", () => {
 test("registration is exact and only accepts private IPv4 addresses and TCP ports", () => {
   assert.deepEqual(parseRegistration(registration), registration);
   for (const host of ["172.16.0.1", "172.31.255.254", "192.168.1.2"]) {
-    assert.equal(parseRegistration({ ...registration, private: { ...registration.private, host } }).private.host, host);
+    assert.equal(parseRegistration({ ...registration, private: { ...registration.private, host } }).private?.host, host);
   }
   for (const host of ["127.0.0.1", "172.15.0.1", "172.32.0.1", "192.169.1.2", "example.test", "::1", "010.2.3.4"]) {
     assert.throws(() => parseRegistration({ ...registration, private: { ...registration.private, host } }), /registration-host-not-private/);
@@ -75,7 +75,7 @@ test("registration revisions order the full tuple and preserve reservation ident
   registry.put(parseRegistration({ ...shared, admittedPrincipalIds: ["second", "member-private"] }));
   assert.throws(() => registry.put({ ...shared, epoch: 1 }), /registration-epoch-stale/);
   assert.throws(() => registry.put(registration), /registration-epoch-stale/);
-  assert.throws(() => registry.put({ ...shared, private: { ...shared.private, adePort: 3005 } }), /registration-epoch-conflict/);
+  assert.throws(() => registry.put({ ...shared, private: { ...shared.private!, adePort: 3005 } }), /registration-epoch-conflict/);
   assert.throws(() => registry.put({ ...shared, epoch: 3, memberPrincipalId: "second" }), /registration-reservation-changed/);
   assert.throws(() => registry.put({ ...shared, epoch: 3, organizationId: "second" }), /registration-reservation-changed/);
   assert.deepEqual(registry.get("alpha")?.admittedPrincipalIds, ["member-private", "second"]);

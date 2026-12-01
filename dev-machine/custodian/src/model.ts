@@ -36,8 +36,8 @@ export type SpanView = {
 };
 export type LaneAddress = { bucket: string; runPrefix: string };
 export type RetireSignal = { specification: string; provider: string; withdrawnRevision: string };
-export type Standing = MachineRegistration["standing"];
-export type PrivateAddress = MachineRegistration["private"];
+export type Standing = Exclude<MachineRegistration["standing"], "not-summoned">;
+export type PrivateAddress = NonNullable<MachineRegistration["private"]>;
 
 export type Outcome = { kind: "served" } | { kind: "refused"; name: string };
 export type Demand = { kind: string; coordinate: string };
@@ -97,7 +97,7 @@ export type CustodianState = {
   pairing: Record<string, PairingDemand>;
   pairingCleanup: Record<string, PairingCleanup>;
   lastAddress: Record<string, PrivateAddress>;
-  registrations: Record<string, MachineRegistration & { epoch: number }>;
+  registrations: Record<string, { registration: MachineRegistration & { epoch: number }; removed?: true }>;
   machines: Record<string, MachineIdentity>;
   retired: Record<string, { epoch: string; since: number; removed?: boolean }>;
   presence: Record<string, Presence>;

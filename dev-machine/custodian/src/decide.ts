@@ -233,6 +233,20 @@ function appendLifecycle(
   }
 }
 
+function appendUnsummoned(actions: Action[], key: string, world: World, machine: MachineView, identity: MachineIdentity): void {
+  const previous = world.state.registrations[key];
+  if (machine.allocation && (machine.allocation.admittedPrincipalIds !== undefined || previous?.registration.standing === "not-summoned")) {
+    actions.push({
+      machineKey: key, kind: "Register", registration: {
+        version: 1, machineName: machineName(key), organizationId: identity.organizationId, memberPrincipalId: identity.principalId,
+        admittedPrincipalIds: admittedPrincipals(machine, identity), standing: "not-summoned", private: null,
+      },
+    });
+  } else if (previous?.registration.standing === "not-summoned" && !previous.removed) {
+    actions.push({ machineKey: key, kind: "RemoveRegistration", machineName: previous.registration.machineName });
+  }
+}
+
 function appendPresence(
   actions: Action[], key: string, world: World, machine: MachineView, identity: MachineIdentity, latest: SpanView, acts: MemberAct[],
 ): void {
@@ -277,7 +291,7 @@ function appendPresence(
 }
 
 function appendCodeHost(
-  actions: Action[], key: string, machine: MachineView, identity: MachineIdentity, span: SpanView, acts: MemberAct[],
+  actions: Action[], key: string, machine: MachineView, identity: MachineIdentity, span: SpanView,
 ): void {
   const { address, testimony } = machine;
   if (span.state !== "executing" || !address || !testimony?.environmentPublicKey) return;
@@ -287,12 +301,6 @@ function appendCodeHost(
   for (const pair of testimony.pairing) {
     if (pair.outcome === "minted" && pair.principalId) principals.add(pair.principalId);
   }
-  if (testimony.readiness.state === "ready") {
-    for (const act of acts) {
-      if (act.kind === "pairing" && admitted.has(act.principalId)) principals.add(act.principalId);
-    }
-  }
-
   for (const principalId of principals) {
     const holder = principalId === identity.principalId;
     const departed = !admitted.has(principalId) || machine.withdrawn;
@@ -349,7 +357,9 @@ export function decide(world: World): Action[] {
     const identity = machine.allocation ?? machine.identity ?? world.state.machines[key] ?? machineActs[0];
     if (latest && identity) {
       appendPresence(actions, key, world, machine, identity, latest, machineActs);
-      appendCodeHost(actions, key, machine, identity, latest, machineActs);
+      appendCodeHost(actions, key, machine, identity, latest);
+    } else if (identity) {
+      appendUnsummoned(actions, key, world, machine, identity);
     }
 
     if (identity) {

@@ -112,7 +112,7 @@ test("changed effective admissions republish the full tuple at a durable higher 
   assert.deepEqual(fixture.registrations.at(-1), {
     ...first, admittedPrincipalIds: ["principal", "worker-b"], epoch: 2,
   });
-  assert.deepEqual((await fixture.ports.state.read()).registrations[key], fixture.registrations.at(-1));
+  assert.deepEqual((await fixture.ports.state.read()).registrations[key]?.registration, fixture.registrations.at(-1));
   await tick();
   assert.equal(fixture.registrations.at(-1)?.epoch, 2);
 });
@@ -132,8 +132,9 @@ test("a co-worker neither summons at rest nor mints a pairing after admission is
   const pair = { ...act("pairing"), principalId: "worker", machineReservation: allocation.allocationId };
   view.acts = [pair];
   await tick();
-  assert.equal(fixture.commands[0]?.kind, "pairing-mint");
-  assert.equal(fixture.commands[0]?.principalId, "worker");
+  const command = fixture.commands[0];
+  assert.ok(command?.kind === "pairing-mint");
+  assert.equal(command.principalId, "worker");
   allocation.admittedPrincipalIds = [identity.principalId];
   view.acts = [{ ...pair, actId: "later-pairing", sessionRef: "later" }];
   await tick();
@@ -141,4 +142,31 @@ test("a co-worker neither summons at rest nor mints a pairing after admission is
   assert.deepEqual(fixture.acknowledgements.at(-1), {
     actId: "later-pairing", outcome: { kind: "refused", name: "not-entitled" },
   });
+});
+
+test("publishes a shared reservation before summon and withdraws it when no allocation remains", async () => {
+  const view = world();
+  const allocation = view.allocations[0];
+  allocation.admittedPrincipalIds = [identity.principalId, "worker"];
+  const fixture = fakes(view);
+  const tick = async () => converge(fixture.ports, await readWorld(fixture.ports));
+  await tick();
+  assert.deepEqual(parseRegistration(fixture.registrations[0]), {
+    version: 1, machineName: "m-zx3bvev6wpk3komi2m", organizationId: "org", memberPrincipalId: "principal",
+    admittedPrincipalIds: ["principal", "worker"], epoch: 1, standing: "not-summoned", private: null,
+  });
+  view.acts = [{ ...act("arrival"), principalId: "worker", machineReservation: allocation.allocationId }];
+  await tick();
+  assert.deepEqual(fixture.calls, []);
+  assert.deepEqual(fixture.acknowledgements.at(-1), {
+    actId: "arrival", outcome: { kind: "refused", name: "machine-awaiting-holder" },
+  });
+  view.acts = [];
+  view.allocations = [];
+  await tick();
+  await tick();
+  assert.deepEqual(fixture.calls, [["remove", fixture.registrations[0].machineName]]);
+  view.allocations = [allocation];
+  await tick();
+  assert.equal(fixture.registrations.at(-1)?.epoch, 2);
 });

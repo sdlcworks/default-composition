@@ -5,7 +5,7 @@ import type { BrokerConfig } from "./config.ts";
 import { MACHINE_NAME_PATTERN, REGISTRATION_PATH_PREFIX } from "./constants.ts";
 
 const MAX_REGISTRATION_BYTES = 8192;
-const STANDINGS = ["running", "resting", "waking", "retired"] as const;
+const STANDINGS = ["running", "resting", "waking", "retired", "not-summoned"] as const;
 const PRIVATE_NETWORKS = new BlockList();
 PRIVATE_NETWORKS.addSubnet("10.0.0.0", 8);
 PRIVATE_NETWORKS.addSubnet("172.16.0.0", 12);
@@ -19,7 +19,7 @@ export type MachineRegistration = {
   admittedPrincipalIds?: readonly string[];
   epoch: number | string;
   standing: typeof STANDINGS[number];
-  private: { host: string; adePort: number; relayPort: number };
+  private: { host: string; adePort: number; relayPort: number } | null;
 };
 
 class RegistrationError extends Error {}
@@ -53,8 +53,6 @@ export function parseRegistration(value: unknown): MachineRegistration {
     || !id(value.organizationId) || !id(value.memberPrincipalId)
     || !(id(value.epoch) || (typeof value.epoch === "number" && Number.isSafeInteger(value.epoch) && value.epoch > 0))
     || !validStanding(value.standing)
-    || !exactKeys(value.private, ["host", "adePort", "relayPort"])
-    || !validPort(value.private.adePort) || !validPort(value.private.relayPort)
   ) {
     throw new RegistrationError("registration-invalid");
   }
@@ -64,9 +62,19 @@ export function parseRegistration(value: unknown): MachineRegistration {
        new Set(admitted).size !== admitted.length)) {
     throw new RegistrationError("registration-invalid");
   }
-  const { host, adePort, relayPort } = value.private;
-  if (typeof host !== "string" || isIP(host) !== 4 || !PRIVATE_NETWORKS.check(host)) {
-    throw new RegistrationError("registration-host-not-private");
+  let address: MachineRegistration["private"] = null;
+  if (value.standing === "not-summoned") {
+    if (value.private !== null || typeof value.epoch !== "number") throw new RegistrationError("registration-invalid");
+  } else {
+    if (!exactKeys(value.private, ["host", "adePort", "relayPort"]) ||
+        !validPort(value.private.adePort) || !validPort(value.private.relayPort)) {
+      throw new RegistrationError("registration-invalid");
+    }
+    const { host, adePort, relayPort } = value.private;
+    if (typeof host !== "string" || isIP(host) !== 4 || !PRIVATE_NETWORKS.check(host)) {
+      throw new RegistrationError("registration-host-not-private");
+    }
+    address = { host, adePort, relayPort };
   }
   return {
     version: value.version,
@@ -76,13 +84,17 @@ export function parseRegistration(value: unknown): MachineRegistration {
     ...(Array.isArray(admitted) && { admittedPrincipalIds: [...admitted].sort() }),
     epoch: value.epoch,
     standing: value.standing,
-    private: { host, adePort, relayPort },
+    private: address,
   };
 }
 
 export function admitsPrincipal(registration: MachineRegistration, principalId: string | undefined): boolean {
   return principalId !== undefined &&
     (registration.admittedPrincipalIds?.includes(principalId) ?? principalId === registration.memberPrincipalId);
+}
+
+export function samePrivateAddress(left: MachineRegistration["private"], right: MachineRegistration["private"]): boolean {
+  return left?.host === right?.host && left?.adePort === right?.adePort && left?.relayPort === right?.relayPort;
 }
 
 function compareEpochs(next: MachineRegistration["epoch"], previous: MachineRegistration["epoch"]): number {
@@ -111,8 +123,8 @@ export class MachineRegistry {
         const admitted = registration.admittedPrincipalIds ?? [registration.memberPrincipalId];
         const prior = previous.admittedPrincipalIds ?? [previous.memberPrincipalId];
         const admissionChanged = admitted.length !== prior.length || admitted.some(principal => !prior.includes(principal));
-        const routeChanged = registration.standing !== previous.standing || registration.private.host !== previous.private.host ||
-          registration.private.adePort !== previous.private.adePort || registration.private.relayPort !== previous.private.relayPort;
+        const routeChanged = registration.standing !== previous.standing ||
+          !samePrivateAddress(registration.private, previous.private);
         if (admissionChanged || (typeof registration.epoch === "number" && routeChanged)) {
           throw new RegistrationError("registration-epoch-conflict");
         }

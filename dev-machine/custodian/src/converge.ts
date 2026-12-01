@@ -1,4 +1,5 @@
 import { parseEnvelope, SUPERVISOR_PROTOCOL_VERSION, type SealedEnvelope } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import { samePrivateAddress } from "../../access-broker/src/machines.ts";
 import { conveyCodeHost } from "./code-host.ts";
 import { assertPortsWired } from "./adapters/unwired.ts";
 import { PAIRING_TTL_SECONDS } from "./constants.ts";
@@ -226,25 +227,29 @@ async function execute(ports: Ports, world: World, save: SaveState, action: Acti
       await save({ retired: { ...state.retired, [key]: { epoch: action.epoch, since: action.since } } });
       return;
     case "Register": {
-      const previous = state.registrations[key];
+      const publication = state.registrations[key];
+      const previous = publication?.registration;
       const registration = action.registration;
-      const unchanged = previous && previous.organizationId === registration.organizationId &&
+      const unchanged = previous && !publication.removed && previous.organizationId === registration.organizationId &&
         previous.memberPrincipalId === registration.memberPrincipalId && previous.standing === registration.standing &&
-        previous.private.host === registration.private.host && previous.private.adePort === registration.private.adePort &&
-        previous.private.relayPort === registration.private.relayPort &&
+        samePrivateAddress(previous.private, registration.private) &&
         JSON.stringify(previous.admittedPrincipalIds) === JSON.stringify(registration.admittedPrincipalIds);
       const revision = unchanged ? previous : { ...registration, epoch: (previous?.epoch ?? 0) + 1 };
-      if (!unchanged) await save({ registrations: { ...state.registrations, [key]: revision } });
+      if (!unchanged) await save({ registrations: { ...state.registrations, [key]: { registration: revision } } });
       await ports.broker.put(revision);
       return;
     }
-    case "RemoveRegistration":
+    case "RemoveRegistration": {
       await ports.broker.remove(action.machineName);
+      const publication = state.registrations[key];
+      const retirement = state.retired[key];
       await save({
         lastAddress: without(state.lastAddress, key),
-        retired: { ...state.retired, [key]: { ...state.retired[key], removed: true } },
+        ...(publication && { registrations: { ...state.registrations, [key]: { ...publication, removed: true } } }),
+        ...(retirement && { retired: { ...state.retired, [key]: { ...retirement, removed: true } } }),
       });
       return;
+    }
     case "PublishPresence":
       await ports.presence.publish(action.presence);
       await save({ presence: { ...state.presence, [key]: action.presence } });
@@ -297,7 +302,7 @@ export async function converge(ports: Ports, world: World, report: Report = () =
   const lastAddress = { ...world.state.lastAddress };
   let observed = false;
   for (const [key, machine] of Object.entries(world.machines)) {
-    if (!machine.spans.length) continue;
+    if (!machine.spans.length && machine.allocation?.admittedPrincipalIds === undefined) continue;
     const identity = machine.allocation ?? machine.identity;
     if (identity && !machines[key]) {
       machines[key] = identityOf(identity, machine.allocation ?? undefined);

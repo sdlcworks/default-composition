@@ -121,3 +121,17 @@ test("co-workers use their own edge sessions and lose broker admission at their 
   assert.equal((await broker.machine("/private", { cookie: coWorker.paired })).status, 403);
   assert.equal((await broker.machine("/private", { cookie: holder.paired })).status, 200);
 });
+
+test("an admitted co-worker is conveyed to the console when the holder has not summoned", async t => {
+  const broker = await brokerFixture(t);
+  broker.machines.put({
+    ...broker.registration, epoch: 1, admittedPrincipalIds: [broker.registration.memberPrincipalId, "co-worker"],
+    standing: "not-summoned", private: null,
+  });
+  broker.platform.behavior.principal = "co-worker";
+  const coWorker = await broker.signIn();
+  const reply = await broker.machine("/", { cookie: coWorker.paired });
+  assert.equal(reply.status, 302);
+  assert.equal(reply.headers.location, "https://console.example.test/machines/alpha");
+  assert.equal(broker.adeConnections(), 0);
+});

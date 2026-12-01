@@ -179,3 +179,49 @@ test("relays sealed credentials unchanged, supersedes on renewal and retires on 
   assert(!persisted.includes(first.ephemeralPublicKey));
   assert(!persisted.includes(renewed.ephemeralPublicKey));
 });
+
+test("fetches a co-worker facet after their pairing and retires it when admission is removed", async t => {
+  const environmentPublicKey = generateEnvironmentKey().publicKey;
+  const path = "/organizations/customer-1/dev-environment/offerings/dev%20machine/conductions/task-1/code-host-facet";
+  const view = world({}, { spans: [span("executing")], testimony: testimony({ environmentPublicKey }) });
+  const current = view.allocations[0];
+  current.admittedPrincipalIds = ["principal", "worker"];
+  const commandId = (principal: string, at: number) => sha256hex(JSON.stringify(["code-host", "task-1", principal, at, null]));
+  const workerCommand = commandId("worker", now + 1000);
+  const sealed = {
+    version: 1, commandId: workerCommand, ephemeralPublicKey: generateEnvironmentKey().publicKey,
+    nonce: Buffer.alloc(12, 1).toString("base64"), ciphertext: Buffer.alloc(20, 2).toString("base64"),
+    tag: Buffer.alloc(16, 3).toString("base64"),
+  };
+  const expiresAt = new Date(now + 30_000).toISOString();
+  const holder = (time: number) => ({
+    method: "POST", path, body: { commandId: commandId("principal", time), environmentPublicKey },
+    status: 409, response: rejection("connection-absent"),
+  });
+  const origin = await fakePlatform(t, [
+    holder(now),
+    holder(now + 1000),
+    { method: "POST", path, body: { commandId: workerCommand, environmentPublicKey, principalId: "worker" },
+      response: success({ sealed, expiresAt }) },
+    holder(now + 2000),
+  ]);
+  const fixture = fakes(view);
+  fixture.ports.codeHost = platformOffering(new PlatformHttp(origin, "operator-test"), scope).codeHost;
+  const tick = () => converge(fixture.ports, view, assert.fail);
+  await tick();
+  assert.deepEqual(fixture.commands, []);
+  view.nowMs += 1000;
+  view.machines[key].testimony = testimony({
+    environmentPublicKey, pairing: [{
+      commandId: "worker-pair", principalId: "worker", outcome: "minted", at: new Date(now).toISOString(), expiresAt, detail: null,
+    }],
+  });
+  await tick();
+  assert.deepEqual(fixture.commands[0], {
+    version: 1, kind: "member-code-host-facet", commandId: workerCommand, principalId: "worker", sealed,
+  });
+  current.admittedPrincipalIds = ["principal"];
+  view.nowMs += 1000;
+  await tick();
+  assert.equal(fixture.commands[1]?.kind, "retire-code-host-facet");
+});
