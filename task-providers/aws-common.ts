@@ -459,9 +459,26 @@ export function stateAssociation(state: AwsRunCarriageState): AwsObjectAssociati
   };
 }
 
+type AwsAcknowledgement = EnvironmentStatusReport["commandAcknowledgements"][number];
+
+export function mergeAwsEnvironmentAcknowledgements(
+  report: EnvironmentStatusReport,
+  previous: EnvironmentStatusReport,
+  additional: AwsAcknowledgement[],
+): EnvironmentStatusReport {
+  const acknowledgements = new Map(previous.commandAcknowledgements.map((ack) => [ack.commandId, ack]));
+  for (const ack of [...report.commandAcknowledgements, ...additional])
+    if (!acknowledgements.has(ack.commandId)) acknowledgements.set(ack.commandId, ack);
+  return { ...report, commandAcknowledgements: Array.from(acknowledgements.values()) };
+}
+
 export async function readAwsEnvironmentStatus(
   s3: S3Sender,
   state: AwsRunCarriageState,
+  supervisor?: {
+    previous: EnvironmentStatusReport;
+    readAcknowledgements: () => Promise<AwsAcknowledgement[]>;
+  },
 ): Promise<EnvironmentStatusReport> {
   const parsed = AwsRunCarriageStateSchema.parse(state);
   const listed = await s3.send(
@@ -495,7 +512,8 @@ export async function readAwsEnvironmentStatus(
     if (bytes === null) throw taskProviderRefusal("aws-status-sequence-conflict", null);
     report = JSON.parse(decoder.decode(bytes)) as EnvironmentStatusReport;
   }
-  return report;
+  if (!supervisor) return report;
+  return mergeAwsEnvironmentAcknowledgements(report, supervisor.previous, await supervisor.readAcknowledgements());
 }
 
 export async function writeAwsCommandImmutable(

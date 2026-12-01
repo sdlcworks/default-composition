@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -39,10 +39,16 @@ export function packageEc2Program(program: TaskDefinitionRuntime["program"], max
     entries.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
     const manifest = JSON.stringify({ version: 1, entries }).replace(/[<>&\u2028\u2029]/gu, (character) =>
       "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
-    const archive = execFileSync("tar", [
+    const result = spawnSync("tar", [
       "--create", "--gzip", "--file=-", "--directory", root, "--sort=name",
       "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "--mode=u+rwX,go+rX,go-w", ".",
     ], { maxBuffer: maximumObjectBytes + 65_536 });
+    const bufferExceeded = result.error && "code" in result.error && result.error.code === "ENOBUFS";
+    if (bufferExceeded || result.stdout?.byteLength > maximumObjectBytes)
+      throw taskProviderRefusal("aws-object-too-large", null);
+    if (result.status !== 0)
+      throw taskProviderRefusal("ec2-program-archive-failed", null);
+    const archive = result.stdout;
     return { archive, archiveSha256: sha256(archive), treeSha256: sha256(manifest) };
   } finally {
     rmSync(root, { recursive: true, force: true });

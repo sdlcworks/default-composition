@@ -1271,7 +1271,14 @@ function testimonyResponse(acknowledgement: ReturnType<typeof testimonyAcknowled
   if (acknowledgement) {
     return {
       kind: "success", status: 200, headers: { "content-type": "application/json" },
-      body: JSON.stringify({ version: 1, sequence: 1, acknowledgements: [acknowledgement] }),
+      body: JSON.stringify({
+        version: 1,
+        sequence: 1,
+        acknowledgements: [
+          { ...acknowledgement, commandId: "custodian-cancel", lane: "custodian", kind: "cancel" },
+          acknowledgement,
+        ],
+      }),
     };
   }
   return {

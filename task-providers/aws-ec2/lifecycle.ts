@@ -17,6 +17,7 @@ import {
 } from "@sdlcworks/components/task";
 import {
   classifyAwsError,
+  mergeAwsEnvironmentAcknowledgements,
   readAwsEnvironmentStatus,
   sha256,
   writeAwsCommandImmutable,
@@ -103,27 +104,17 @@ export async function readScopedInstance(
 
 type Acknowledgement = EnvironmentStatusReport["commandAcknowledgements"][number];
 
-function mergeAcknowledgements(
-  report: EnvironmentStatusReport,
-  previous: EnvironmentStatusReport,
-  supervisor: Acknowledgement[],
-): EnvironmentStatusReport {
-  const acknowledgements = new Map(previous.commandAcknowledgements.map((ack) => [ack.commandId, ack]));
-  for (const ack of [...report.commandAcknowledgements, ...supervisor])
-    if (!acknowledgements.has(ack.commandId)) acknowledgements.set(ack.commandId, ack);
-  return { ...report, commandAcknowledgements: Array.from(acknowledgements.values()) };
-}
-
 async function supervisorAcknowledgements(dependencies: AwsEc2Dependencies, runState: AwsEc2RunState) {
   return realizationAcknowledgements(await readSupervisorTestimonyAcks(dependencies.s3, runState.carriage));
 }
 
 async function environment(dependencies: AwsEc2Dependencies, context: Context) {
-  if (!context.runState) return context.environmentStatus;
-  const report = await readAwsEnvironmentStatus(dependencies.s3, context.runState.carriage);
-  if (context.configuration.lifecycle.supervisorLane.mode === "none") return report;
-  const supervisor = await supervisorAcknowledgements(dependencies, context.runState);
-  return mergeAcknowledgements(report, context.environmentStatus, supervisor);
+  const runState = context.runState;
+  if (!runState) return context.environmentStatus;
+  const supervisor = context.configuration.lifecycle.supervisorLane.mode === "supervisor-lane"
+    ? { previous: context.environmentStatus, readAcknowledgements: () => supervisorAcknowledgements(dependencies, runState) }
+    : undefined;
+  return readAwsEnvironmentStatus(dependencies.s3, runState.carriage, supervisor);
 }
 
 async function announce(
@@ -198,7 +189,7 @@ export function createPause(dependencies: AwsEc2Dependencies) {
       if (lane.mode === "supervisor-lane") {
         const announcement = await announce(dependencies, context, "pause", lane.ackTimeoutMilliseconds);
         runState = announcement.runState;
-        environmentStatus = mergeAcknowledgements(environmentStatus, environmentStatus, announcement.acknowledgements);
+        environmentStatus = mergeAwsEnvironmentAcknowledgements(environmentStatus, environmentStatus, announcement.acknowledgements);
         const ack = announcement.acknowledgement;
         if (ack?.outcome === "refused")
           return account(context, { runState, environmentStatus, outcome: taskProviderRefusal("ec2-pause-refused-by-environment", { commandId: ack.commandId, detail: ack.detail }) });
@@ -238,7 +229,7 @@ export function createResume(dependencies: AwsEc2Dependencies) {
       if (lane.mode === "supervisor-lane") {
         const announcement = await announce(dependencies, context, "resume", lane.ackTimeoutMilliseconds);
         runState = announcement.runState;
-        environmentStatus = mergeAcknowledgements(environmentStatus, environmentStatus, announcement.acknowledgements);
+        environmentStatus = mergeAwsEnvironmentAcknowledgements(environmentStatus, environmentStatus, announcement.acknowledgements);
       }
       return account(context, { runState: { ...runState, lastProviderState: "running", pauseWitnessedAt: null }, environmentStatus, providerTestimony: { kind: "witnessed", standing: "live", observedAt: dependencies.now().toISOString(), native: nativeJSON(running.output) } });
     } catch (error) {
