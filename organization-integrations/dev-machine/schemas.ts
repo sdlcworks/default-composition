@@ -1,0 +1,51 @@
+import { z } from "zod";
+
+const name = z.string().min(1);
+const seconds = z.int().positive();
+
+export const anchorSchema = z.strictObject({
+  project: name,
+  branch: name,
+});
+
+export const offeringConfigurationSchema = z.strictObject({
+  realization: name,
+  composition_package: name,
+  composition_version_policy: z.enum(["current", "hold"]).default("current"),
+  anchor: anchorSchema.optional(),
+  span_ceiling_seconds: seconds,
+  recovery_grade: z.enum(["resumable", "disk-only"]).default("resumable"),
+  rest_horizon_seconds: seconds,
+  dormancy_retention_seconds: seconds,
+  cognition_bindings: z.array(z.strictObject({ binding: name, group: name.optional() })).default([]),
+}).meta({
+  required: ["realization", "composition_package", "span_ceiling_seconds", "rest_horizon_seconds", "dormancy_retention_seconds"],
+});
+
+export const memberAllocationSchema = z.strictObject({
+  cognition_standing: z.enum(["provided", "none"]).default("provided"),
+  cognition_bindings: z.array(name).optional(),
+  worktopic_ref: name.optional(),
+}).meta({ required: [] });
+
+export type Anchor = z.output<typeof anchorSchema>;
+export type OfferingConfiguration = z.output<typeof offeringConfigurationSchema>;
+export type MemberAllocation = z.output<typeof memberAllocationSchema>;
+
+export function parseMemberAllocation(input: unknown, offering: OfferingConfiguration): MemberAllocation {
+  const allocation = memberAllocationSchema.parse(input);
+  const roster = new Set(offering.cognition_bindings.map(({ binding }) => binding));
+  if (allocation.cognition_bindings?.some(binding => !roster.has(binding))) {
+    throw new Error("cognition-binding-outside-offering");
+  }
+  return allocation;
+}
+
+export function resolveCognitionBindings(
+  offering: OfferingConfiguration, providerLabels: ReadonlyMap<string, string>,
+): { binding: string; group: string }[] {
+  return offering.cognition_bindings.flatMap(({ binding, group }) => {
+    const provider = providerLabels.get(binding);
+    return provider === undefined ? [] : [{ binding, group: group ?? provider }];
+  });
+}
