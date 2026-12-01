@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { createRequire } from "node:module";
 import {
   POWER_POLICY_DORMANCY_RETENTION, POWER_POLICY_REST_HORIZON, POWER_POLICY_SPAN_CEILING,
   POWER_POLICY_WITNESS_HORIZON,
@@ -9,6 +9,9 @@ import {
   anchorSchema, offeringConfigurationSchema, parseMemberAllocation,
   type Anchor, type MemberAllocation, type OfferingConfiguration,
 } from "./schemas.ts";
+
+const require = createRequire(new URL("../../.js/package.json", import.meta.url));
+const { z }: typeof import("zod") = require("zod");
 
 export type FoundingReceipt = {
   key: string;
@@ -23,7 +26,7 @@ type ReadFoundingReceipts = (organizationId: string) => Promise<readonly Foundin
 export type EffectiveAllocation = {
   member: string;
   configuration: unknown;
-  offering: { name: string; binding: string; configuration: unknown };
+  offering: { name: string; binding?: string; configuration: unknown };
 };
 
 export type EntitlementReadback = {
@@ -38,7 +41,7 @@ export type SeatedMachineAllocation = {
   revisionWitness: string;
   member: string;
   offeringName: string;
-  providerBinding: string;
+  providerBinding?: string;
   configuration: OfferingConfiguration;
   allocation: MemberAllocation;
   anchor: Anchor;
@@ -97,7 +100,7 @@ export async function seatMachineAllocation(
   { member, offering, configuration: memberConfiguration }: EffectiveAllocation,
   readFoundingReceipts: ReadFoundingReceipts,
 ): Promise<SeatedMachineAllocation> {
-  if (!offering.name || !offering.binding) throw new Error("relationship-unresolvable");
+  if (!offering.name || offering.binding === "") throw new Error("relationship-unresolvable");
   const configuration = offeringConfigurationSchema.parse(offering.configuration);
   const allocation = parseMemberAllocation(memberConfiguration, configuration);
   const anchor = await resolveAnchor(organizationId, configuration.anchor, readFoundingReceipts);

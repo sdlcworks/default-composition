@@ -1,4 +1,8 @@
-import { z } from "zod";
+import { createRequire } from "node:module";
+import type { output } from "zod";
+
+const require = createRequire(new URL("../../.js/package.json", import.meta.url));
+const { z }: typeof import("zod") = require("zod");
 
 const name = z.string().min(1);
 const seconds = z.int().positive();
@@ -28,9 +32,9 @@ export const memberAllocationSchema = z.strictObject({
   worktopic_ref: name.optional(),
 }).meta({ required: [] });
 
-export type Anchor = z.output<typeof anchorSchema>;
-export type OfferingConfiguration = z.output<typeof offeringConfigurationSchema>;
-export type MemberAllocation = z.output<typeof memberAllocationSchema>;
+export type Anchor = output<typeof anchorSchema>;
+export type OfferingConfiguration = output<typeof offeringConfigurationSchema>;
+export type MemberAllocation = output<typeof memberAllocationSchema>;
 
 export function parseMemberAllocation(input: unknown, offering: OfferingConfiguration): MemberAllocation {
   const allocation = memberAllocationSchema.parse(input);

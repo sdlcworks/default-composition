@@ -77,3 +77,27 @@ export class PortUnwired extends Error {
     this.name = "PortUnwired";
   }
 }
+
+export class PortRefusal extends Error {
+  readonly retryable = false;
+
+  readonly kind: string;
+
+  constructor(kind: string) {
+    super(kind);
+    this.kind = kind;
+    this.name = "PortRefusal";
+  }
+}
+
+export class PortTransportFault extends Error {
+  readonly retryable = true;
+
+  readonly status?: number;
+
+  constructor(status?: number) {
+    super("platform-transport-fault" + (status === undefined ? "" : ":" + status));
+    this.status = status;
+    this.name = "PortTransportFault";
+  }
+}
