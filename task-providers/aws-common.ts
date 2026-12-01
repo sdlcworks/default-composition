@@ -290,7 +290,7 @@ export async function getAwsObjectOptional(
   s3: S3Sender,
   location: AwsObjectLocation,
   relativeKey: string,
-  association: AwsObjectAssociation,
+  association?: AwsObjectAssociation,
 ): Promise<Uint8Array | null> {
   try {
     const output = await s3.send(
@@ -299,7 +299,7 @@ export async function getAwsObjectOptional(
         Key: `${location.runPrefix}/${relativeKey}`,
       }),
     );
-    assertAwsObjectAssociation(output.Metadata, association);
+    if (association) assertAwsObjectAssociation(output.Metadata, association);
     const bytes = await bodyBytes(output.Body);
     if (bytes.byteLength > location.maximumObjectBytes)
       throw taskProviderRefusal("aws-object-too-large", null);

@@ -102,6 +102,10 @@ export const AwsEc2ConfigurationSchema = z
       pausedRetentionSeconds: positive,
       cancelGraceMilliseconds: positive,
       providerPollMilliseconds: positive,
+      supervisorLane: z.discriminatedUnion("mode", [
+        z.strictObject({ mode: z.literal("none") }),
+        z.strictObject({ mode: z.literal("supervisor-lane"), ackTimeoutMilliseconds: positive }),
+      ]),
     }),
     guest: z.strictObject({
       shellPath: absoluteCleanPath,
@@ -191,5 +195,6 @@ export const AwsEc2RunStateSchema = z.strictObject({
   ]),
   pauseWitnessedAt: z.string().datetime().nullable(),
   commandSequence: z.number().int().nonnegative(),
+  supervisorCommandSequence: z.number().int().nonnegative(),
 });
 export type AwsEc2RunState = z.infer<typeof AwsEc2RunStateSchema>;

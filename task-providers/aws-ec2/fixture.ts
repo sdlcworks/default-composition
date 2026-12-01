@@ -130,6 +130,7 @@ export function validAwsEc2Configuration(
       pausedRetentionSeconds: 3600,
       cancelGraceMilliseconds: 10000,
       providerPollMilliseconds: 100,
+      supervisorLane: { mode: "none" },
     },
     guest: {
       shellPath: "/bin/bash",
@@ -887,7 +888,7 @@ function launchAccount(
       clientToken: clientToken(id), instanceId, rootVolumeId, attachedVolumeId, attachedVolumeOwnership: ownership,
       carriage: { version: 1, bucket: "task-evidence", runPrefix, archiveSha256: awsEc2ScenarioTaskContent.archiveSha256, treeSha256: awsEc2ScenarioTaskContent.treeSha256, runnerSha256: runnerDigestExpectation, deliverySha256, lastEnvironmentSequence: 0, lastCommandSequence: 0 },
       launchAssociationDigest: sha256(canonical({ instanceId, rootVolumeId, attachedVolumeId, clientToken: clientToken(id) })),
-      lastProviderState: "pending", pauseWitnessedAt: null, commandSequence: 0,
+      lastProviderState: "pending", pauseWitnessedAt: null, commandSequence: 0, supervisorCommandSequence: 0,
     },
     providerTestimony: { kind: "witnessed", standing: "pending", observedAt, native },
     environmentStatus: expected({ kind: "binding", binding: priorAccount(previousStep, ["environmentStatus"]) }),
@@ -1010,10 +1011,10 @@ function s3ListRequest(id: string, configuration: AwsEc2Configuration | Scenario
   };
 }
 
-function s3GetStatusRequest(id: string, configuration: AwsEc2Configuration | ScenarioBinding) {
+function s3GetStatusRequest(id: string, configuration: AwsEc2Configuration | ScenarioBinding, suffix = "status/00000000000000000001.json") {
   return {
     operation: "GetObject", method: "GET",
-    path: expected(joined("/task-evidence/", runPrefixDerived(id, configuration), "/status/00000000000000000001.json")),
+    path: expected(joined("/task-evidence/", runPrefixDerived(id, configuration), `/${suffix}`)),
     query: { "x-id": "GetObject" }, body: null,
     authorization: { algorithm: "AWS4-HMAC-SHA256", accessKeyId: credentials.accessKeyId, date: awsDate, region: "us-east-1", service: "s3", signedHeaders: ["amz-sdk-invocation-id", "amz-sdk-request", "host", "x-amz-checksum-mode", "x-amz-content-sha256", "x-amz-date", "x-amz-user-agent"], signaturePresent: true },
     signingDate: awsDate, conditional: { ifNoneMatch: null }, metadata: {},
@@ -1093,7 +1094,7 @@ function executablePauseResume(): ProviderScenarioDescriptor {
   const pauseState = { ...launchAccount(id, configuration, null, "none").runState, lastProviderState: "stopped", pauseWitnessedAt: observedAt };
   base.acts.push(document({
     step: "03-pause", demand: demand("ec2-pause-resume", "03-pause", "pause", configuration, "02-launch"),
-    expectedAccount: { version: 1, actIdentity: "ec2-pause-resume-03-pause", runId: "scenario-ec2-pause-resume", allocationState: expected({ kind: "binding", binding: priorAccount("02-launch", ["allocationState"]) }), runState: pauseState, providerTestimony: { kind: "witnessed", standing: "paused", observedAt, native: witnessedNative(id, configuration, null, "stopped") }, environmentStatus: expected({ kind: "binding", binding: priorAccount("02-launch", ["environmentStatus"]) }), retention: { kind: "paused", expiresAt: { $expect: { kind: "iso-8601", anchor: "step-start", offsetSeconds: 3600, toleranceMilliseconds: 30_000 } } }, outcome: { kind: "witnessed" } },
+    expectedAccount: { version: 1, actIdentity: "ec2-pause-resume-03-pause", runId: "scenario-ec2-pause-resume", allocationState: expected({ kind: "binding", binding: priorAccount("02-launch", ["allocationState"]) }), runState: pauseState, providerTestimony: { kind: "witnessed", standing: "paused", observedAt, native: { ...witnessedNative(id, configuration, null, "stopped"), flush: "not-requested" } }, environmentStatus: expected({ kind: "binding", binding: priorAccount("02-launch", ["environmentStatus"]) }), retention: { kind: "paused", expiresAt: { $expect: { kind: "iso-8601", anchor: "step-start", offsetSeconds: 3600, toleranceMilliseconds: 30_000 } } }, outcome: { kind: "witnessed" } },
     expectedWorld: { requests: [...launchRequests, describeRequest(), stopRequest(), describeRequest()], effects: { ec2: {}, iam: {}, s3: {} }, environmentCount: 1 },
   }));
   base.acts.push(document({
@@ -1104,9 +1105,9 @@ function executablePauseResume(): ProviderScenarioDescriptor {
   return document(base);
 }
 
-function commandPutRequest(id: string, configuration: AwsEc2Configuration, command: unknown) {
+function commandPutRequest(id: string, configuration: AwsEc2Configuration, command: unknown, suffix = "commands/00000000000000000001.json") {
   const bytes = new TextEncoder().encode(canonical(command));
-  return { ...s3PutRequest(id, configuration, "commands/00000000000000000001.json", literal(null)), body: { base64: Buffer.from(bytes).toString("base64"), utf8: Buffer.from(bytes).toString("utf8") } };
+  return { ...s3PutRequest(id, configuration, suffix, literal(null)), body: { base64: Buffer.from(bytes).toString("base64"), utf8: Buffer.from(bytes).toString("utf8") } };
 }
 
 function statusListXml(id: string, configuration: AwsEc2Configuration, present: boolean) {
@@ -1125,6 +1126,7 @@ function executableCancel(kind: "acknowledged" | "forced"): ProviderScenarioDesc
   const report = kind === "acknowledged" ? { ...silentEnvironment, commandAcknowledgements: [{ commandId, command: "cancel", acknowledgedAt: "2026-11-21T00:00:00.000Z", outcome: "accepted", detail: null }] } : silentEnvironment;
   const metadata = { "x-amz-meta-run-digest": runDigestValue(id), "x-amz-meta-configuration-digest": resolve(configurationDigestDerived(configuration)), "x-amz-meta-archive-sha256": awsEc2ScenarioTaskContent.archiveSha256, "x-amz-meta-tree-sha256": awsEc2ScenarioTaskContent.treeSha256, "x-amz-meta-runner-sha256": resolve(artifact("linux-amd64-runner-sha256")) };
   base.world.script.push(
+    { request: {}, response: xml(describeInstancesXml(id, configuration, null, "running")), externalEffect: {} },
     { request: {}, response: xml(""), externalEffect: {} },
     { request: {}, response: xml(statusListXml(id, configuration, kind === "acknowledged")), externalEffect: {} },
     ...(kind === "acknowledged" ? [{ request: {}, response: document({ kind: "success", status: 200, headers: metadata, body: JSON.stringify(report) }), externalEffect: {} }] : []),
@@ -1133,7 +1135,7 @@ function executableCancel(kind: "acknowledged" | "forced"): ProviderScenarioDesc
   );
   const launchRequests = base.acts[1]!.expectedWorld.requests;
   const runState = launchAccount(id, configuration, null, "none").runState;
-  const requests = [...launchRequests, commandPutRequest(id, configuration, command), s3ListRequest(id, configuration), ...(kind === "acknowledged" ? [s3GetStatusRequest(id, configuration)] : []), terminateRequest(), describeRequest()];
+  const requests = [...launchRequests, describeRequest(), commandPutRequest(id, configuration, command), s3ListRequest(id, configuration), ...(kind === "acknowledged" ? [s3GetStatusRequest(id, configuration)] : []), terminateRequest(), describeRequest()];
   base.acts.push(document({
     step: "03-cancel", demand: demand(`ec2-${id}`, "03-cancel", "cancel", configuration, "02-launch"),
     expectedAccount: { version: 1, actIdentity, runId: `scenario-ec2-${id}`, allocationState: expected({ kind: "binding", binding: priorAccount("02-launch", ["allocationState"]) }), runState: { ...runState, carriage: { ...runState.carriage, lastCommandSequence: 1 }, commandSequence: 1, lastProviderState: "terminated" }, providerTestimony: { kind: "witnessed", standing: "terminal", observedAt, native: witnessedNative(id, configuration, null, "terminated") }, environmentStatus: report, retention: null, outcome: { kind: "witnessed" } },
@@ -1205,6 +1207,152 @@ function executableOrdinaryStopRefusal(): ProviderScenarioDescriptor {
   return document(base);
 }
 
+function appendLifecycleAct(
+  base: ProviderScenarioDescriptor,
+  configuration: AwsEc2Configuration,
+  act: TaskProviderAct,
+  responses: unknown[],
+  requests: unknown[],
+  additions: Record<string, unknown>,
+) {
+  const previous = base.acts.at(-1)!;
+  const step = `${String(base.acts.length + 1).padStart(2, "0")}-${act}`;
+  base.world.script.push(...responses.map((response) => document({ request: {}, response, externalEffect: {} })));
+  base.acts.push(document({
+    step,
+    demand: demand(base.id, step, act, configuration, previous.step),
+    expectedAccount: {
+      ...expectedAccount(base.id, step, act, "witnessed", configuration, previous.step),
+      ...additions,
+    },
+    expectedWorld: {
+      ...previous.expectedWorld,
+      requests: [...previous.expectedWorld.requests, ...requests],
+    },
+  }));
+}
+
+const pausedRetentionExpectation = {
+  kind: "paused",
+  expiresAt: { $expect: { kind: "iso-8601", anchor: "step-start", offsetSeconds: 3600, toleranceMilliseconds: 30_000 } },
+};
+
+function testimonyAcknowledgement(id: string, outcome: "accepted" | "refused") {
+  return {
+    commandId: sha256(`pause\0ec2-${id}-03-pause`),
+    lane: "realization",
+    kind: "pause",
+    acknowledgedAt: "2026-11-21T00:00:00.000Z",
+    outcome,
+    detail: outcome === "refused" ? "flush-failed" : null,
+  };
+}
+
+function testimonyResponse(acknowledgement: ReturnType<typeof testimonyAcknowledgement> | null) {
+  if (acknowledgement) {
+    return {
+      kind: "success", status: 200, headers: { "content-type": "application/json" },
+      body: JSON.stringify({ version: 1, sequence: 1, acknowledgements: [acknowledgement] }),
+    };
+  }
+  return {
+    kind: "service-error", status: 404, code: "NoSuchKey", headers: { "content-type": "text/xml" },
+    body: "<Error><Code>NoSuchKey</Code><Message>missing</Message></Error>",
+  };
+}
+
+function supervisorPauseFixture(id: string, result: "accepted" | "refused" | "timeout" | "none") {
+  const configuration = scenarioConfiguration();
+  if (result !== "none")
+    configuration.lifecycle.supervisorLane = { mode: "supervisor-lane", ackTimeoutMilliseconds: 50 };
+  const base = executableLaunch(id, attachedVolumeFixtures[0]!, configuration);
+  const laneEnabled = result !== "none";
+  const acknowledgement = result === "accepted" || result === "refused" ? testimonyAcknowledgement(id, result) : null;
+  const commandId = sha256(`pause\0${base.id}-03-pause`);
+  const responses = [
+    xml(describeInstancesXml(id, configuration, null, "running")),
+    ...(laneEnabled ? [xml(""), testimonyResponse(acknowledgement)] : []),
+    ...(result === "refused" ? [] : [xml(stopXml()), xml(describeInstancesXml(id, configuration, null, "stopped"))]),
+  ];
+  const requests = [
+    describeRequest(),
+    ...(laneEnabled ? [
+      commandPutRequest(id, configuration, { version: 1, commandId, kind: "pause", graceMilliseconds: 50 }, "supervisor/commands/realization/00000000000000000001.json"),
+      s3GetStatusRequest(id, configuration, "supervisor/testimony.json"),
+    ] : []),
+    ...(result === "refused" ? [] : [stopRequest(), describeRequest()]),
+  ];
+  const runState = {
+    ...launchAccount(id, configuration, null, "none").runState,
+    supervisorCommandSequence: laneEnabled ? 1 : 0,
+  };
+  const environmentStatus = acknowledgement
+    ? { ...silentEnvironment, commandAcknowledgements: [{
+      commandId: acknowledgement.commandId, command: acknowledgement.kind, acknowledgedAt: acknowledgement.acknowledgedAt,
+      outcome: acknowledgement.outcome, detail: acknowledgement.detail,
+    }] }
+    : silentEnvironment;
+  const pauseState = { ...runState, lastProviderState: "stopped", pauseWitnessedAt: observedAt };
+  const flush = result === "accepted" ? "acknowledged" : laneEnabled ? "unacknowledged" : "not-requested";
+  appendLifecycleAct(base, configuration, "pause", responses, requests, result === "refused"
+    ? { runState, environmentStatus, outcome: { kind: "refusal", name: "ec2-pause-refused-by-environment", detail: { commandId, detail: acknowledgement!.detail } } }
+    : {
+      runState: pauseState,
+      environmentStatus,
+      providerTestimony: { kind: "witnessed", standing: "paused", observedAt, native: { ...witnessedNative(id, configuration, null, "stopped"), flush } },
+      retention: pausedRetentionExpectation,
+    });
+  return { base, configuration, pauseState, acknowledgement };
+}
+
+function executableResumeAnnounced() {
+  const id = "resume-announced";
+  const { base, configuration, pauseState, acknowledgement } = supervisorPauseFixture(id, "accepted");
+  const commandId = sha256(`resume\0${base.id}-04-resume`);
+  appendLifecycleAct(base, configuration, "resume", [
+    xml(describeInstancesXml(id, configuration, null, "stopped")), xml(startXml),
+    xml(describeInstancesXml(id, configuration, null, "running")), xml(statusListXml(id, configuration, false)),
+    testimonyResponse(acknowledgement), xml(""), testimonyResponse(null),
+  ], [
+    describeRequest(), startRequest(), describeRequest(), s3ListRequest(id, configuration),
+    s3GetStatusRequest(id, configuration, "supervisor/testimony.json"),
+    commandPutRequest(id, configuration, { version: 1, commandId, kind: "resume" }, "supervisor/commands/realization/00000000000000000002.json"),
+    s3GetStatusRequest(id, configuration, "supervisor/testimony.json"),
+  ], {
+    runState: { ...pauseState, lastProviderState: "running", pauseWitnessedAt: null, supervisorCommandSequence: 2 },
+    providerTestimony: { kind: "witnessed", standing: "live", observedAt, native: witnessedNative(id, configuration, null, "running") },
+  });
+  return base;
+}
+
+function executableObservePausedRetention() {
+  const id = "observe-paused-retention";
+  const { base, configuration, pauseState } = supervisorPauseFixture(id, "none");
+  for (const state of ["stopped", "running"] as const) {
+    appendLifecycleAct(base, configuration, "observe", [
+      xml(describeInstancesXml(id, configuration, null, state)), xml(statusListXml(id, configuration, false)),
+    ], [describeRequest(), s3ListRequest(id, configuration)], {
+      runState: { ...pauseState, lastProviderState: state, pauseWitnessedAt: expected({ kind: "binding", binding: priorAccount("03-pause", ["runState", "pauseWitnessedAt"]) }) },
+      providerTestimony: { kind: "witnessed", standing: state === "stopped" ? "paused" : "live", observedAt, native: witnessedNative(id, configuration, null, state) },
+      retention: state === "stopped" ? expected({ kind: "binding", binding: priorAccount("03-pause", ["retention"]) }) : null,
+    });
+  }
+  return base;
+}
+
+function executableCancelPaused() {
+  const id = "cancel-paused";
+  const { base, configuration, pauseState } = supervisorPauseFixture(id, "none");
+  appendLifecycleAct(base, configuration, "cancel", [
+    xml(describeInstancesXml(id, configuration, null, "stopped")), xml(terminateXml),
+    xml(describeInstancesXml(id, configuration, null, "terminated")), xml(statusListXml(id, configuration, false)),
+  ], [describeRequest(), terminateRequest(), describeRequest(), s3ListRequest(id, configuration)], {
+    runState: { ...pauseState, lastProviderState: "terminated", pauseWitnessedAt: expected({ kind: "binding", binding: priorAccount("03-pause", ["runState", "pauseWitnessedAt"]) }) },
+    providerTestimony: { kind: "witnessed", standing: "terminal", observedAt, native: witnessedNative(id, configuration, null, "terminated") },
+  });
+  return base;
+}
+
 export const awsEc2ScenarioCatalogue: ProviderScenarioDescriptor[] = [
   qualification("qualification-success", "success"),
   qualification("qualification-root-unencrypted", "root-unencrypted"),
@@ -1227,4 +1375,10 @@ export const awsEc2ScenarioCatalogue: ProviderScenarioDescriptor[] = [
   executableRetire("retain-run-volume"),
   executableRetire("external-volume"),
   executableRetire("partial-cleanup"),
+  supervisorPauseFixture("pause-flush-acknowledged", "accepted").base,
+  supervisorPauseFixture("pause-flush-unacknowledged", "timeout").base,
+  supervisorPauseFixture("pause-refused-by-environment", "refused").base,
+  executableResumeAnnounced(),
+  executableObservePausedRetention(),
+  executableCancelPaused(),
 ];

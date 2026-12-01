@@ -9,6 +9,7 @@ import {
 import {
   taskProviderLostAnswer,
   taskProviderRefusal,
+  type EnvironmentStatusReport,
   type JSONValue,
   type ProviderTestimony,
   type TaskEnactmentAccount,
@@ -20,6 +21,7 @@ import {
   sha256,
   writeAwsCommandImmutable,
 } from "../aws-common";
+import { readSupervisorTestimonyAcks, realizationAcknowledgements, writeRealizationCommand } from "./supervisor-lane";
 import type { AwsEc2Dependencies } from "./index";
 import type { AwsEc2AllocationState, AwsEc2Configuration, AwsEc2Credentials, AwsEc2RunState } from "./schemas";
 
@@ -99,10 +101,60 @@ export async function readScopedInstance(
   return exact ? { kind: "found", output, instance } : { kind: "conflict", native: nativeJSON(output) };
 }
 
+type Acknowledgement = EnvironmentStatusReport["commandAcknowledgements"][number];
+
+function mergeAcknowledgements(
+  report: EnvironmentStatusReport,
+  previous: EnvironmentStatusReport,
+  supervisor: Acknowledgement[],
+): EnvironmentStatusReport {
+  const acknowledgements = new Map(previous.commandAcknowledgements.map((ack) => [ack.commandId, ack]));
+  for (const ack of [...report.commandAcknowledgements, ...supervisor])
+    if (!acknowledgements.has(ack.commandId)) acknowledgements.set(ack.commandId, ack);
+  return { ...report, commandAcknowledgements: Array.from(acknowledgements.values()) };
+}
+
+async function supervisorAcknowledgements(dependencies: AwsEc2Dependencies, runState: AwsEc2RunState) {
+  return realizationAcknowledgements(await readSupervisorTestimonyAcks(dependencies.s3, runState.carriage));
+}
+
 async function environment(dependencies: AwsEc2Dependencies, context: Context) {
-  return context.runState
-    ? readAwsEnvironmentStatus(dependencies.s3, context.runState.carriage)
-    : context.environmentStatus;
+  if (!context.runState) return context.environmentStatus;
+  const report = await readAwsEnvironmentStatus(dependencies.s3, context.runState.carriage);
+  if (context.configuration.lifecycle.supervisorLane.mode === "none") return report;
+  const supervisor = await supervisorAcknowledgements(dependencies, context.runState);
+  return mergeAcknowledgements(report, context.environmentStatus, supervisor);
+}
+
+async function announce(
+  dependencies: AwsEc2Dependencies,
+  context: Context,
+  kind: "pause" | "resume",
+  timeout: number,
+) {
+  const runState = { ...context.runState!, supervisorCommandSequence: context.runState!.supervisorCommandSequence + 1 };
+  const commandId = sha256(`${kind}\0${context.actIdentity}`);
+  const command = kind === "pause" ? { commandId, kind, graceMilliseconds: timeout } : { commandId, kind };
+  await writeRealizationCommand(dependencies.s3, runState.carriage, command, runState.supervisorCommandSequence);
+  const deadline = dependencies.now().getTime() + timeout;
+  let acknowledgements: Acknowledgement[];
+  let acknowledgement: Acknowledgement | undefined;
+  for (;;) {
+    acknowledgements = await supervisorAcknowledgements(dependencies, runState);
+    acknowledgement = acknowledgements.find((ack) => ack.commandId === commandId && ack.command === kind);
+    const remaining = deadline - dependencies.now().getTime();
+    if (acknowledgement || remaining <= 0) break;
+    await dependencies.sleep(Math.min(remaining, context.configuration.lifecycle.providerPollMilliseconds));
+    if (dependencies.now().getTime() >= deadline) break;
+  }
+  return { runState, acknowledgement, acknowledgements };
+}
+
+function pausedRetention(context: Context, pausedAt: string): Account["retention"] {
+  return {
+    kind: "paused",
+    expiresAt: new Date(Date.parse(pausedAt) + context.configuration.lifecycle.pausedRetentionSeconds * 1000).toISOString(),
+  };
 }
 
 export function createObserve(dependencies: AwsEc2Dependencies) {
@@ -116,7 +168,7 @@ export function createObserve(dependencies: AwsEc2Dependencies) {
         return account(context, { environmentStatus, providerTestimony: { kind: "witnessed", standing: "conflict", observedAt: dependencies.now().toISOString(), native: scoped.native }, outcome: taskProviderRefusal("ec2-run-scope-conflict", null) });
       const state = String(scoped.instance.State?.Name ?? "unknown");
       const runState = { ...context.runState!, lastProviderState: state as AwsEc2RunState["lastProviderState"] };
-      return account(context, { runState, environmentStatus, providerTestimony: { kind: "witnessed", standing: standing(state, runState.pauseWitnessedAt !== null), observedAt: dependencies.now().toISOString(), native: nativeJSON(scoped.output) } });
+      return account(context, { runState, environmentStatus, retention: state === "stopped" && runState.pauseWitnessedAt !== null ? pausedRetention(context, runState.pauseWitnessedAt) : null, providerTestimony: { kind: "witnessed", standing: standing(state, runState.pauseWitnessedAt !== null), observedAt: dependencies.now().toISOString(), native: nativeJSON(scoped.output) } });
     } catch (error) {
       if (typeof error === "object" && error !== null && "kind" in error) return account(context, { outcome: error as any });
       return account(context, { outcome: classifyAwsError("Observe", "read", error) });
@@ -139,14 +191,32 @@ export function createPause(dependencies: AwsEc2Dependencies) {
       const scoped = await readScopedInstance(dependencies, context);
       if (scoped.kind !== "found" || scoped.instance.State?.Name !== "running")
         return account(context, { outcome: taskProviderRefusal("ec2-pause-state-invalid", scoped.kind === "found" ? nativeJSON(scoped.output) : scoped.native) });
+      let runState = context.runState!;
+      let environmentStatus = context.environmentStatus;
+      let flush = "not-requested";
+      const lane = context.configuration.lifecycle.supervisorLane;
+      if (lane.mode === "supervisor-lane") {
+        const announcement = await announce(dependencies, context, "pause", lane.ackTimeoutMilliseconds);
+        runState = announcement.runState;
+        environmentStatus = mergeAcknowledgements(environmentStatus, environmentStatus, announcement.acknowledgements);
+        const ack = announcement.acknowledgement;
+        if (ack?.outcome === "refused")
+          return account(context, { runState, environmentStatus, outcome: taskProviderRefusal("ec2-pause-refused-by-environment", { commandId: ack.commandId, detail: ack.detail }) });
+        flush = ack ? "acknowledged" : "unacknowledged";
+      }
       const response = await dependencies.ec2.send(new StopInstancesCommand({ InstanceIds: [context.runState!.instanceId], Hibernate: true }));
       if (scoped.instance.HibernationOptions?.Configured !== true || response.StoppingInstances?.[0]?.InstanceId !== context.runState!.instanceId)
-        return account(context, { outcome: taskProviderRefusal("ec2-hibernation-unwitnessed", nativeJSON(response)) });
+        return account(context, { runState, environmentStatus, outcome: taskProviderRefusal("ec2-hibernation-unwitnessed", nativeJSON(response)) });
       const stopped = await pollState(dependencies, context, "stopped");
-      if (stopped.kind !== "found") return account(context, { outcome: taskProviderRefusal("ec2-hibernation-unwitnessed", stopped.native) });
-      const pausedAt = dependencies.now();
-      const runState = { ...context.runState!, lastProviderState: "stopped" as const, pauseWitnessedAt: pausedAt.toISOString() };
-      return account(context, { runState, providerTestimony: { kind: "witnessed", standing: "paused", observedAt: pausedAt.toISOString(), native: nativeJSON(stopped.output) }, retention: { kind: "paused", expiresAt: new Date(pausedAt.getTime() + context.configuration.lifecycle.pausedRetentionSeconds * 1000).toISOString() } });
+      if (stopped.kind !== "found") return account(context, { runState, environmentStatus, outcome: taskProviderRefusal("ec2-hibernation-unwitnessed", stopped.native) });
+      const pausedAt = dependencies.now().toISOString();
+      runState = { ...runState, lastProviderState: "stopped", pauseWitnessedAt: pausedAt };
+      return account(context, {
+        runState,
+        environmentStatus,
+        providerTestimony: { kind: "witnessed", standing: "paused", observedAt: pausedAt, native: nativeJSON({ ...stopped.output, flush }) },
+        retention: pausedRetention(context, pausedAt),
+      });
     } catch (error) {
       return account(context, { outcome: typeof error === "object" && error !== null && "kind" in error ? error as any : classifyAwsError("StopInstances", "mutation", error) });
     }
@@ -162,8 +232,15 @@ export function createResume(dependencies: AwsEc2Dependencies) {
       await dependencies.ec2.send(new StartInstancesCommand({ InstanceIds: [context.runState!.instanceId] }));
       const running = await pollState(dependencies, context, "running");
       if (running.kind !== "found") return account(context, { outcome: taskProviderLostAnswer("StartInstances", running.native) });
-      const environmentStatus = await environment(dependencies, context);
-      return account(context, { runState: { ...context.runState!, lastProviderState: "running", pauseWitnessedAt: null }, environmentStatus, providerTestimony: { kind: "witnessed", standing: "live", observedAt: dependencies.now().toISOString(), native: nativeJSON(running.output) } });
+      let environmentStatus = await environment(dependencies, context);
+      let runState = context.runState!;
+      const lane = context.configuration.lifecycle.supervisorLane;
+      if (lane.mode === "supervisor-lane") {
+        const announcement = await announce(dependencies, context, "resume", lane.ackTimeoutMilliseconds);
+        runState = announcement.runState;
+        environmentStatus = mergeAcknowledgements(environmentStatus, environmentStatus, announcement.acknowledgements);
+      }
+      return account(context, { runState: { ...runState, lastProviderState: "running", pauseWitnessedAt: null }, environmentStatus, providerTestimony: { kind: "witnessed", standing: "live", observedAt: dependencies.now().toISOString(), native: nativeJSON(running.output) } });
     } catch (error) {
       return account(context, { outcome: typeof error === "object" && error !== null && "kind" in error ? error as any : classifyAwsError("StartInstances", "mutation", error) });
     }
@@ -179,15 +256,29 @@ export function createCancel(dependencies: AwsEc2Dependencies) {
   return async (context: Context): Promise<Account> => {
     if (!context.runState) return account(context, { outcome: taskProviderRefusal("ec2-run-state-required", null) });
     try {
-      const commandId = sha256(`cancel\0${context.actIdentity}`);
-      const carriage = await writeAwsCommandImmutable(dependencies.s3, context.runState.carriage, { version: 1, commandId, command: "cancel", graceMilliseconds: context.configuration.lifecycle.cancelGraceMilliseconds });
-      const deadline = dependencies.now().getTime() + context.configuration.lifecycle.cancelGraceMilliseconds;
-      let environmentStatus = await environment(dependencies, { ...context, runState: { ...context.runState, carriage } });
-      while (!environmentStatus.entryExited && !environmentStatus.commandAcknowledgements.some((item) => item.commandId === commandId) && dependencies.now().getTime() < deadline) {
-        await dependencies.sleep(context.configuration.lifecycle.providerPollMilliseconds);
-        environmentStatus = await environment(dependencies, { ...context, runState: { ...context.runState, carriage } });
+      const scoped = await readScopedInstance(dependencies, context);
+      if (scoped.kind === "conflict")
+        return account(context, { outcome: taskProviderRefusal("ec2-run-scope-conflict", null), providerTestimony: { kind: "witnessed", standing: "conflict", observedAt: dependencies.now().toISOString(), native: scoped.native } });
+      let carriage = context.runState.carriage;
+      let environmentStatus: EnvironmentStatusReport;
+      let terminal;
+      if (scoped.kind === "missing" || scoped.instance.State?.Name === "stopped" || scoped.instance.State?.Name === "terminated") {
+        terminal = scoped.kind === "found" && scoped.instance.State?.Name === "stopped"
+          ? await terminate(dependencies, context)
+          : scoped;
+        environmentStatus = await environment(dependencies, context);
+      } else {
+        const commandId = sha256(`cancel\0${context.actIdentity}`);
+        carriage = await writeAwsCommandImmutable(dependencies.s3, carriage, { version: 1, commandId, command: "cancel", graceMilliseconds: context.configuration.lifecycle.cancelGraceMilliseconds });
+        const deadline = dependencies.now().getTime() + context.configuration.lifecycle.cancelGraceMilliseconds;
+        const commandContext = { ...context, runState: { ...context.runState, carriage } };
+        environmentStatus = await environment(dependencies, commandContext);
+        while (!environmentStatus.entryExited && !environmentStatus.commandAcknowledgements.some((item) => item.commandId === commandId) && dependencies.now().getTime() < deadline) {
+          await dependencies.sleep(context.configuration.lifecycle.providerPollMilliseconds);
+          environmentStatus = await environment(dependencies, commandContext);
+        }
+        terminal = await terminate(dependencies, context);
       }
-      const terminal = await terminate(dependencies, context);
       const native = terminal.kind === "found" ? nativeJSON(terminal.output) : terminal.native;
       return account(context, { runState: { ...context.runState, carriage, commandSequence: carriage.lastCommandSequence, lastProviderState: terminal.kind === "missing" ? "missing" : "terminated" }, environmentStatus, providerTestimony: { kind: "witnessed", standing: terminal.kind === "conflict" ? "conflict" : terminal.kind === "missing" ? "gone" : "terminal", observedAt: dependencies.now().toISOString(), native }, outcome: terminal.kind === "conflict" ? taskProviderRefusal("ec2-run-scope-conflict", null) : { kind: "witnessed" } });
     } catch (error) {

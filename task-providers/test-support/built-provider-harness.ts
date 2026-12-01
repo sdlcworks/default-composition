@@ -29,7 +29,7 @@ const members: Record<ProviderScenarioDescriptor["providerMember"], string> = {
 };
 const artifactNames = new Set(["built-realization", "task-content-uri", "linux-amd64-runner-path", "linux-amd64-runner-sha256", "linux-arm64-runner-path", "linux-arm64-runner-sha256"]);
 const worldNames = new Set(["aws-http-root", "kubernetes-https-root", "kubernetes-ca-pem", "kubernetes-client-certificate-pem", "kubernetes-client-private-key-pem"]);
-const accountRoots = new Set(["allocationState", "runState", "environmentStatus"]);
+const accountRoots = new Set(["allocationState", "runState", "environmentStatus", "retention"]);
 const repositoryRoot = fileURLToPath(new URL("../../..", import.meta.url));
 
 export type DescriptorFailure = { provider: string; descriptor: string; shapeErrors: string[]; firstMismatch: string | null };
