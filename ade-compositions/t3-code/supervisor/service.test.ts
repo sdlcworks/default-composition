@@ -1,0 +1,69 @@
+// sdlc:claim node:ade-resident-supervisor
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { SupervisorConfig } from "./config.ts";
+import { configureAndStart, ensureInstalled, privateAddress, region, renderServiceEnv } from "./t3/service.ts";
+
+const config = {
+  adePort: 7979, t3Version: "1.2.3", binLoginctl: "/fake/loginctl", binRunuser: "/fake/runuser",
+  binSystemctl: "/fake/systemctl", binT3Archive: "/fake/t3.tar.gz", binTar: "/fake/tar",
+} as SupervisorConfig;
+const user = { name: "devbox", home: "/home/devbox", uid: 1001 };
+
+test("service environment preserves foreign values and replaces each supervisor-owned setting once", () => {
+  assert.equal(
+    renderServiceEnv("# existing\nFOREIGN=1\nT3CODE_HOST=old\nT3CODE_PORT=42\nT3CODE_HOST=older\nT3CODE_TELEMETRY_ENABLED=true\n", "10.1.2.3", 7979),
+    "# existing\nFOREIGN=1\nT3CODE_HOST=10.1.2.3\nT3CODE_PORT=7979\nT3CODE_TELEMETRY_ENABLED=false\n",
+  );
+});
+
+test("healthy service with a matching host remains running", async () => {
+  const calls: string[][] = [];
+  await configureAndStart(config, user, "10.1.2.3", {
+    run: async (file, args) => {
+      calls.push([file, ...args]);
+      return "T3CODE_HOST=10.1.2.3\n";
+    },
+    fetch: async (url) => {
+      assert.equal(String(url), "http://10.1.2.3:7979/.well-known/t3/environment");
+      return Response.json({ environmentId: "environment" });
+    },
+  });
+  assert(calls.some(call => call.includes("enable-linger")));
+  assert(!calls.some(call => call.some(arg => ["install", "daemon-reload", "restart"].includes(arg))));
+});
+
+test("pinned installation verifies the extracted executable version as the devbox user", async () => {
+  const calls: string[][] = [];
+  const run = async (file: string, args: string[]) => {
+    calls.push([file, ...args]);
+    return args.includes("--version") ? "t3 1.2.30" : "";
+  };
+  await assert.rejects(ensureInstalled(config, user, { run }), /t3-version-mismatch/);
+  assert.equal(calls[0][0], config.binRunuser);
+  assert(calls[0].includes(config.binTar));
+  assert(calls[0].includes(config.binT3Archive));
+  assert(calls[1].includes("/home/devbox/.t3/runtime/versions/1.2.3/t3"));
+});
+
+test("IMDSv2 obtains a token for each metadata read and rejects non-IPv4 addresses", async () => {
+  const calls: string[] = [];
+  const imds: typeof fetch = async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    calls.push(path);
+    assert.equal(init?.redirect, "error");
+    if (path === "/latest/api/token") {
+      assert.equal(init?.method, "PUT");
+      assert.equal(new Headers(init?.headers).get("x-aws-ec2-metadata-token-ttl-seconds"), "60");
+      return new Response("metadata-token");
+    }
+    assert.equal(new Headers(init?.headers).get("x-aws-ec2-metadata-token"), "metadata-token");
+    return new Response(path.endsWith("region") ? "eu-west-2" : "10.0.0.2\n");
+  };
+  assert.equal(await privateAddress(imds), "10.0.0.2");
+  assert.equal(await region(imds), "eu-west-2");
+  assert.deepEqual(calls, [
+    "/latest/api/token", "/latest/meta-data/local-ipv4", "/latest/api/token", "/latest/meta-data/placement/region",
+  ]);
+  await assert.rejects(privateAddress(async () => new Response("::1")));
+});
