@@ -6,7 +6,7 @@ import type {
   Allocation, CognitionUsageFact, CompositionRelease, LaneAddress, MemberAct, Outcome, Presence, SpanView, World,
 } from "../src/model.ts";
 import { machineKey, reservationKey } from "../src/names.ts";
-import type { PairingConveyor, Ports } from "../src/ports.ts";
+import { PortRefusal, type PairingConveyor, type Ports } from "../src/ports.ts";
 
 export const now = Date.parse("2026-11-30T12:00:00Z");
 export const at = new Date(now).toISOString();
@@ -137,6 +137,7 @@ export function fakes(view = world()) {
     pairing: { async deliver(delivery) { delivered.push(delivery); } },
     usage: { async attest(fact) { facts.push(fact); } },
     custody: { async retireSignals() { return view.retireSignals; } },
+    codeHost: { async fetch() { throw new PortRefusal("connection-absent"); } },
     clock: { now: () => view.nowMs },
     state: {
       async read() { return structuredClone(persisted); },

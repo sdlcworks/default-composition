@@ -45,7 +45,8 @@ export function platformEntitlement(http: PlatformHttp, scope: OfferingScope) {
     return result;
   }
 
-  const seat = (result: z.output<typeof entitlementSchema>) => [{
+  type Entitlement = Awaited<ReturnType<typeof read>>;
+  const seat = (result: Entitlement) => [{
     organizationId: scope.organizationId,
     revisionWitness: result.revision_witness,
     approved: result.members.filter(member => member.standing === "approved").map(member => {
@@ -61,7 +62,7 @@ export function platformEntitlement(http: PlatformHttp, scope: OfferingScope) {
     }),
   }];
 
-  const reader = (result?: z.output<typeof entitlementSchema>) => createEntitlementReader({
+  const reader = (result?: Entitlement) => createEntitlementReader({
     async readEntitlements(organizationId = scope.organizationId) {
       if (organizationId !== scope.organizationId) throw new PortRefusal("entitlement-scope-invalid");
       return seat(result ?? await read());

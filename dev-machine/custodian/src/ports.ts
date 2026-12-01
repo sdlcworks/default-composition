@@ -48,6 +48,15 @@ export interface UsageAttestor {
 export interface CustodyWatcher {
   retireSignals(identity: MachineIdentity, taskId: string): Promise<RetireSignal[]>;
 }
+export interface CodeHostFacetSource {
+  fetch(input: {
+    conductionId: string;
+    environmentPublicKey: string;
+    commandId: string;
+    principalId?: string;
+    observedExpiredAt?: string;
+  }): Promise<{ sealed: SealedEnvelope; expiresAt: string }>;
+}
 export interface Clock {
   now(): number;
 }
@@ -67,6 +76,7 @@ export type Ports = {
   pairing: PairingConveyor;
   usage: UsageAttestor;
   custody: CustodyWatcher;
+  codeHost: CodeHostFacetSource;
   clock: Clock;
   state: StateStore;
 };

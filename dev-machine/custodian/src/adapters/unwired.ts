@@ -1,5 +1,5 @@
 import {
-  PortUnwired, type CompositionSource, type CustodyWatcher, type EntitlementReader, type MemberActSource,
+  PortUnwired, type CodeHostFacetSource, type CompositionSource, type CustodyWatcher, type EntitlementReader, type MemberActSource,
   type PairingConveyor, type Ports, type PresencePublisher, type RunAddressSource, type TaskCustody, type UsageAttestor,
 } from "../ports.ts";
 
@@ -55,8 +55,13 @@ export class UnwiredUsageAttestor extends UnwiredPort implements UsageAttestor {
   async attest() { return this.refuse(); }
 }
 
+export class UnwiredCodeHostFacetSource extends UnwiredPort implements CodeHostFacetSource {
+  readonly portName = "CodeHostFacetSource";
+  async fetch() { return this.refuse(); }
+}
+
 export type PlatformPorts = Pick<Ports,
-  "entitlement" | "acts" | "composition" | "tasks" | "runAddresses" | "custody" | "presence" | "pairing" | "usage">;
+  "entitlement" | "acts" | "composition" | "tasks" | "runAddresses" | "custody" | "presence" | "pairing" | "usage" | "codeHost">;
 
 export function unwiredPlatformPorts(): PlatformPorts {
   return {
@@ -69,6 +74,7 @@ export function unwiredPlatformPorts(): PlatformPorts {
     presence: new UnwiredPresencePublisher(),
     pairing: new UnwiredPairingConveyor(),
     usage: new UnwiredUsageAttestor(),
+    codeHost: new UnwiredCodeHostFacetSource(),
   };
 }
 

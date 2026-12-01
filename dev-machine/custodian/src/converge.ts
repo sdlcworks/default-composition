@@ -1,4 +1,5 @@
 import { parseEnvelope, SUPERVISOR_PROTOCOL_VERSION, type SealedEnvelope } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import { conveyCodeHost } from "./code-host.ts";
 import { assertPortsWired } from "./adapters/unwired.ts";
 import { PAIRING_TTL_SECONDS } from "./constants.ts";
 import { commandReceiptKey, decide, keyOf, latestSpan, machineForAct } from "./decide.ts";
@@ -260,6 +261,14 @@ async function execute(ports: Ports, world: World, save: SaveState, action: Acti
         attested: { ...state.attested, [key]: sample },
         pendingUsage: without(state.pendingUsage, key),
       });
+      return;
+    }
+    case "ConveyCodeHost": {
+      const delivery = await conveyCodeHost(ports, state.codeHost, world.nowMs, action);
+      if (delivery) {
+        const receipt = commandReceiptKey(action.taskId, action.principalId);
+        await save({ codeHost: { ...state.codeHost, [receipt]: delivery } });
+      }
       return;
     }
     case "SendCommand": {

@@ -276,6 +276,35 @@ function appendPresence(
   }
 }
 
+function appendCodeHost(
+  actions: Action[], key: string, machine: MachineView, identity: MachineIdentity, span: SpanView, acts: MemberAct[],
+): void {
+  const { address, testimony } = machine;
+  if (span.state !== "executing" || !address || !testimony?.environmentPublicKey) return;
+  const admitted = new Set(admittedPrincipals(machine, identity));
+  const witnesses = new Map(testimony.codeHost?.map(witness => [witness.principalId, witness]));
+  const principals = new Set([identity.principalId, ...witnesses.keys()]);
+  for (const pair of testimony.pairing) {
+    if (pair.outcome === "minted" && pair.principalId) principals.add(pair.principalId);
+  }
+  if (testimony.readiness.state === "ready") {
+    for (const act of acts) {
+      if (act.kind === "pairing" && admitted.has(act.principalId)) principals.add(act.principalId);
+    }
+  }
+
+  for (const principalId of principals) {
+    const holder = principalId === identity.principalId;
+    const departed = !admitted.has(principalId) || machine.withdrawn;
+    actions.push({
+      machineKey: key, kind: "ConveyCodeHost", taskId: span.taskId, address, principalId, holder,
+      status: departed ? "departed" : holder && admitted.size === 1 ? "solo" : "shared",
+      environmentPublicKey: testimony.environmentPublicKey, witness: witnesses.get(principalId),
+      acknowledgements: testimony.acknowledgements,
+    });
+  }
+}
+
 export function commandReceiptKey(taskId: string, commandId: string): string {
   return JSON.stringify([taskId, commandId]);
 }
@@ -318,7 +347,10 @@ export function decide(world: World): Action[] {
     const latest = latestSpan(machine.spans);
     appendLifecycle(actions, key, world, machine, machineActs, latest);
     const identity = machine.allocation ?? machine.identity ?? world.state.machines[key] ?? machineActs[0];
-    if (latest && identity) appendPresence(actions, key, world, machine, identity, latest, machineActs);
+    if (latest && identity) {
+      appendPresence(actions, key, world, machine, identity, latest, machineActs);
+      appendCodeHost(actions, key, machine, identity, latest, machineActs);
+    }
 
     if (identity) {
       const witnesses = [...(machine.priorWitnesses ?? [])];

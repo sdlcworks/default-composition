@@ -1,4 +1,4 @@
-import type { Command, SupervisorTestimony, Tokens } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import type { CodeHostWitness, Command, SupervisorTestimony, Tokens } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
 import type { MachineRegistration } from "../../access-broker/src/machines.ts";
 import type { CONFIDENTIAL_INPUT_COGNITION } from "./constants.ts";
 
@@ -84,6 +84,13 @@ export type PairingDemand = {
 };
 export type PairingCleanup = { commandId: string; laneTaskId: string };
 
+export type CodeHostDelivery = {
+  commandId: string;
+  sentAt: number;
+  expiresAt: string | null;
+  retired?: "withdrawn" | "expired";
+};
+
 export type CustodianState = {
   attested: Record<string, AttestedSample>;
   pendingUsage: Record<string, { sample: AttestedSample; fact: CognitionUsageFact }>;
@@ -96,13 +103,14 @@ export type CustodianState = {
   presence: Record<string, Presence>;
   outcomes: Record<string, { outcome: Outcome; acknowledged: boolean }>;
   sentCommands: Record<string, true>;
+  codeHost: Record<string, CodeHostDelivery>;
   upgrades: Record<string, { actId: string; predecessor: string; input: OpenAndDispatchInput }>;
 };
 
 export function emptyState(): CustodianState {
   return {
     attested: {}, pendingUsage: {}, pairing: {}, pairingCleanup: {}, lastAddress: {}, registrations: {}, machines: {}, retired: {},
-    presence: {}, outcomes: {}, sentCommands: {}, upgrades: {},
+    presence: {}, outcomes: {}, sentCommands: {}, codeHost: {}, upgrades: {},
   };
 }
 
@@ -149,5 +157,10 @@ export type Action = { machineKey: string } & (
   | { kind: "RemoveRegistration"; machineName: string }
   | { kind: "PublishPresence"; presence: Presence }
   | { kind: "RecordUsage"; key: string; sample: AttestedSample; fact?: CognitionUsageFact }
+  | {
+      kind: "ConveyCodeHost"; taskId: string; address: LaneAddress; principalId: string; holder: boolean;
+      status: "solo" | "shared" | "departed"; environmentPublicKey: string; witness?: CodeHostWitness;
+      acknowledgements: SupervisorTestimony["acknowledgements"];
+    }
   | { kind: "SendCommand"; address: LaneAddress; taskId: string; command: Command }
 );

@@ -11,7 +11,7 @@ test("startup names every unwired platform port, and unwired output refuses befo
   await assert.rejects(main({}), error => {
     assert.ok(error instanceof PortUnwired);
     assert.equal(error.message, "PortUnwired: EntitlementReader, MemberActSource, CompositionSource, TaskCustody, " +
-      "RunAddressSource, CustodyWatcher, PresencePublisher, PairingConveyor, UsageAttestor");
+      "RunAddressSource, CustodyWatcher, PresencePublisher, PairingConveyor, UsageAttestor, CodeHostFacetSource");
     return true;
   });
   const view = world({ acts: [act("arrival")] });

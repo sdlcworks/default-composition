@@ -1,6 +1,11 @@
 // sdlc:claim node:dev-machine-custodian
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { generateEnvironmentKey } from "../../../ade-compositions/t3-code/supervisor/pairing/seal.ts";
+import { platformOffering } from "../src/adapters/platform-offering.ts";
+import { converge } from "../src/converge.ts";
+import { sha256hex } from "../src/names.ts";
+import { fakes, key, now, span, testimony, world } from "./fakes.ts";
 import { PlatformHttp } from "../src/adapters/platform-http.ts";
 import { platformComposition, platformEntitlement } from "../src/adapters/platform-readback.ts";
 import { PortRefusal, PortTransportFault } from "../src/ports.ts";
@@ -116,4 +121,61 @@ test("reads the effective admission set with its allocation revision", async t =
   const { reader } = platformEntitlement(new PlatformHttp(origin, "operator-test"), scope);
   const [allocation] = await reader.approvedAllocations();
   assert.deepEqual(allocation.admittedPrincipalIds, ["approved", "co-worker"]);
+});
+
+test("relays sealed credentials unchanged, supersedes on renewal and retires on withdrawal", async t => {
+  const environment = generateEnvironmentKey();
+  const address = "/organizations/customer-1/dev-environment/offerings/dev%20machine/conductions/task-1/code-host-facet";
+  const firstId = sha256hex(JSON.stringify(["code-host", "task-1", "principal", now, null]));
+  const secondId = sha256hex(JSON.stringify(["code-host", "task-1", "principal", now + 1000, firstId]));
+  const thirdId = sha256hex(JSON.stringify(["code-host", "task-1", "principal", now + 2000, secondId]));
+  const expiresAt = new Date(now + 1000).toISOString();
+  const renewedUntil = new Date(now + 3_600_000).toISOString();
+  const envelope = (commandId: string) => ({
+    version: 1, commandId, ephemeralPublicKey: generateEnvironmentKey().publicKey,
+    nonce: Buffer.alloc(12, 1).toString("base64"), ciphertext: Buffer.alloc(30, 2).toString("base64"),
+    tag: Buffer.alloc(16, 3).toString("base64"),
+  });
+  const first = envelope(firstId);
+  const renewed = envelope(secondId);
+  const request = (commandId: string, extra = {}) => ({
+    method: "POST", path: address, body: { environmentPublicKey: environment.publicKey, commandId, ...extra },
+  });
+  const origin = await fakePlatform(t, [
+    { ...request(firstId), response: success({ sealed: first, expiresAt }) },
+    { ...request(secondId, { observedExpiredAt: expiresAt }), response: success({ sealed: renewed, expiresAt: renewedUntil }) },
+    { ...request(thirdId), status: 409, response: rejection("connection-absent") },
+  ]);
+  const view = world({}, {
+    spans: [span("executing")], testimony: testimony({ environmentPublicKey: environment.publicKey }),
+  });
+  const fixture = fakes(view);
+  fixture.ports.codeHost = platformOffering(new PlatformHttp(origin, "operator-test"), scope).codeHost;
+  const tick = () => converge(fixture.ports, view, assert.fail);
+  const machine = view.machines[key];
+  await tick();
+  assert.deepEqual(fixture.commands[0], {
+    version: 1, commandId: firstId, kind: "member-code-host-facet", principalId: "principal",
+    defaultForMachineUser: true, sealed: first,
+  });
+  view.nowMs += 1000;
+  machine.testimony = testimony({
+    environmentPublicKey: environment.publicKey,
+    codeHost: [{ principalId: "principal", status: "expired", commandId: firstId, expiresAt }],
+  });
+  await tick();
+  assert.deepEqual(fixture.commands[1], { ...fixture.commands[0], commandId: secondId, sealed: renewed });
+  view.nowMs += 1000;
+  machine.testimony = testimony({
+    environmentPublicKey: environment.publicKey,
+    codeHost: [{ principalId: "principal", status: "configured", commandId: secondId, expiresAt: renewedUntil }],
+  });
+  await tick();
+  assert.deepEqual(fixture.commands[2], {
+    version: 1, commandId: thirdId, kind: "retire-code-host-facet", principalId: "principal",
+  });
+  const persisted = JSON.stringify(await fixture.ports.state.read());
+  assert(!persisted.includes("ciphertext"));
+  assert(!persisted.includes(first.ephemeralPublicKey));
+  assert(!persisted.includes(renewed.ephemeralPublicKey));
 });

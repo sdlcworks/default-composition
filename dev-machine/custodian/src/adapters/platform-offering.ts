@@ -1,3 +1,4 @@
+import { parseEnvelope } from "../../../../ade-compositions/t3-code/supervisor/protocol.ts";
 import { PortRefusal } from "../ports.ts";
 import type { PlatformPorts } from "./unwired.ts";
 import { PlatformHttp, textField, timestamp, z } from "./platform-http.ts";
@@ -45,10 +46,12 @@ const presenceSchema = z.object({
   wakingProgress: z.enum(["provisioning", "booting", "ready"]).nullable(),
 });
 const pairingReceiptSchema = z.strictObject({});
+const codeHostFacetSchema = z.strictObject({ sealed: z.unknown(), expiresAt: timestamp });
+const CODE_HOST_FACET_ROUTE = "/code-host-facet";
 const usageReceiptSchema = z.object({ fact_id: textField });
 
 export function platformOffering(http: PlatformHttp, scope: OfferingScope): Pick<PlatformPorts,
-  "acts" | "runAddresses" | "custody" | "presence" | "pairing" | "usage"> {
+  "acts" | "runAddresses" | "custody" | "presence" | "pairing" | "usage" | "codeHost"> {
   const path = "/organizations/" + encodeURIComponent(scope.organizationId) +
     "/dev-environment/offerings/" + encodeURIComponent(scope.componentName);
 
@@ -74,6 +77,18 @@ export function platformOffering(http: PlatformHttp, scope: OfferingScope): Pick
           path + "/conductions/" + encodeURIComponent(taskId) + "/run-address", runAddressSchema,
         );
         return address;
+      },
+    },
+    codeHost: {
+      async fetch({ conductionId, ...request }) {
+        const { sealed, expiresAt } = await http.intent(
+          path + "/conductions/" + encodeURIComponent(conductionId) + CODE_HOST_FACET_ROUTE, codeHostFacetSchema, request,
+        );
+        try {
+          return { sealed: parseEnvelope(sealed, request.commandId), expiresAt };
+        } catch {
+          throw new PortRefusal("platform-response-invalid");
+        }
       },
     },
     custody: {

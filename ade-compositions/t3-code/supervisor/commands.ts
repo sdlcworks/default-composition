@@ -181,7 +181,8 @@ async function handle(command: Command, ctx: CommandContext): Promise<string | n
 }
 
 export async function dispatch(command: Command, lane: Lane, ctx: CommandContext): Promise<Acknowledgement> {
-  const detail = await handle(command, ctx).catch(safeErrorName);
+  const codeHost = command.kind === CODE_HOST_FACET_COMMAND_KIND || command.kind === RETIRE_CODE_HOST_COMMAND_KIND;
+  const detail = codeHost && lane !== "custodian" ? "code-host-command-lane-refused" : await handle(command, ctx).catch(safeErrorName);
   return acknowledgement(command.commandId, command.kind, lane, detail, ctx.now());
 }
 
