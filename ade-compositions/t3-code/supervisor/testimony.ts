@@ -1,8 +1,8 @@
 import type { ProviderInstance } from "./cognition/seed.ts";
 import type { ConsumptionReader } from "./cognition/consumption.ts";
-import { newestAcknowledgements, parseTestimony, type Acknowledgement, type Signal, type SupervisorTestimony } from "./protocol.ts";
+import { newestAcknowledgements, parseTestimony, type Acknowledgement, type CodeHostWitness, type Signal, type SupervisorTestimony } from "./protocol.ts";
 
-type Status = Pick<SupervisorTestimony, "readiness" | "activity" | "restElection" | "pairing" | "cognition" | "acknowledgements">;
+type Status = Pick<SupervisorTestimony, "readiness" | "activity" | "restElection" | "pairing" | "cognition" | "acknowledgements" | "codeHost">;
 
 function unavailable(reason: string): Signal {
   return { state: "unknown", reason, lastActivityAt: null };
@@ -21,6 +21,7 @@ export class TestimonyState {
   pairing: Status["pairing"] = [];
   cognition: Status["cognition"] = { observability: "unavailable", instances: [] };
   acknowledgements: Status["acknowledgements"] = [];
+  readonly #codeHost = new Map<string, CodeHostWitness>();
 
   constructor(bootId: string, t3Version: string, environmentPublicKey: string) {
     this.#bootId = bootId;
@@ -38,6 +39,18 @@ export class TestimonyState {
 
   acknowledge(ack: Acknowledgement): void {
     this.acknowledgements = newestAcknowledgements([...this.acknowledgements, ack]);
+  }
+
+  witnessCodeHost(witness: CodeHostWitness): void {
+    this.#codeHost.set(witness.principalId, witness);
+  }
+
+  expireCodeHost(nowMs: number): void {
+    for (const witness of this.#codeHost.values()) {
+      if (witness.status === "configured" && witness.expiresAt !== null && Date.parse(witness.expiresAt) <= nowMs) {
+        witness.status = "expired";
+      }
+    }
   }
 
   recordInstances(instances: readonly ProviderInstance[]): void {
@@ -80,6 +93,7 @@ export class TestimonyState {
       pairing: this.pairing,
       cognition: this.cognition,
       acknowledgements: this.acknowledgements,
+      ...(this.#codeHost.size && { codeHost: [...this.#codeHost.values()] }),
     };
   }
 

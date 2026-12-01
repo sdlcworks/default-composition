@@ -3,9 +3,14 @@ export const SUPERVISOR_TESTIMONY_KEY = "supervisor/testimony.json";
 export const SUPERVISOR_COMMAND_KEY = "supervisor/commands/{lane}/{seq20}.json";
 export const SUPERVISOR_PAIRING_KEY = "supervisor/pairing/{commandId}.json";
 export const SUPERVISOR_LANES = ["realization", "custodian"] as const;
-export const SUPERVISOR_COMMAND_KINDS = ["pause", "resume", "cancel", "pairing-mint", "retire-provider-instance"] as const;
 export const SUPERVISOR_PROTOCOL_VERSION = 1;
 export const FACET_COMMAND_KIND = "provided-cognition-facet";
+export const CODE_HOST_FACET_COMMAND_KIND = "member-code-host-facet";
+export const RETIRE_CODE_HOST_COMMAND_KIND = "retire-code-host-facet";
+export const SUPERVISOR_COMMAND_KINDS = [
+  "pause", "resume", "cancel", "pairing-mint", "retire-provider-instance", FACET_COMMAND_KIND,
+  CODE_HOST_FACET_COMMAND_KIND, RETIRE_CODE_HOST_COMMAND_KIND,
+] as const;
 export const MAX_SEALED_BYTES = 65536;
 
 export type Lane = typeof SUPERVISOR_LANES[number];
@@ -15,9 +20,11 @@ export type Command = CommandIdentity & (
   | { kind: "pause"; graceMilliseconds: number }
   | { kind: "cancel"; graceMilliseconds: number }
   | { kind: "resume" }
-  | { kind: "pairing-mint"; recipientPublicKey: string; ttlSeconds: number; label: string }
+  | { kind: "pairing-mint"; recipientPublicKey: string; ttlSeconds: number; label: string; principalId?: string }
   | { kind: "retire-provider-instance"; providerKey: string }
   | { kind: typeof FACET_COMMAND_KIND; sealed: SealedEnvelope }
+  | { kind: typeof CODE_HOST_FACET_COMMAND_KIND; sealed: SealedEnvelope; principalId?: string; defaultForMachineUser?: true }
+  | { kind: typeof RETIRE_CODE_HOST_COMMAND_KIND; principalId: string; reason?: "connection-expired" }
 );
 
 export type SealedEnvelope = CommandIdentity & { ephemeralPublicKey: string; nonce: string; ciphertext: string; tag: string };
@@ -34,6 +41,12 @@ export type ActivityState = "active" | "inactive" | "unknown";
 export type Signal = { state: ActivityState; reason: string; lastActivityAt: string | null };
 export type Tokens = { input: number; output: number; cache: number };
 export type RestElection = { electedAt: string; horizonSeconds: number; idleSince: string };
+export type CodeHostWitness = {
+  principalId: string;
+  commandId: string;
+  status: "configured" | "expired" | "withdrawn";
+  expiresAt: string | null;
+};
 export type SupervisorTestimony = {
   version: 1;
   sequence: number;
@@ -47,7 +60,7 @@ export type SupervisorTestimony = {
   };
   activity: { orchestration: Signal; terminal: Signal; whole: "busy" | "idle" | "unknown"; idleSince: string | null };
   restElection: RestElection | null;
-  pairing: Array<{ commandId: string; outcome: "minted" | "refused"; at: string; expiresAt: string | null; detail: string | null }>;
+  pairing: Array<{ commandId: string; outcome: "minted" | "refused"; at: string; expiresAt: string | null; detail: string | null; principalId?: string }>;
   cognition: {
     observability: "per-instance" | "coarse" | "unavailable";
     instances: Array<{
@@ -59,6 +72,7 @@ export type SupervisorTestimony = {
     }>;
   };
   acknowledgements: Acknowledgement[];
+  codeHost?: CodeHostWitness[];
 };
 
 export class ProtocolError extends Error {
@@ -85,7 +99,7 @@ export function isCommandId(value: unknown): value is string {
 }
 
 export function isCommandKind(value: unknown): value is Command["kind"] {
-  return value === FACET_COMMAND_KIND || oneOf(SUPERVISOR_COMMAND_KINDS, value);
+  return oneOf(SUPERVISOR_COMMAND_KINDS, value);
 }
 
 export function isInteger(value: unknown, minimum = 0, maximum = Number.MAX_SAFE_INTEGER): value is number {
@@ -140,17 +154,37 @@ const COMMAND_FIELDS = {
   "pairing-mint": ["recipientPublicKey", "ttlSeconds", "label"],
   "retire-provider-instance": ["providerKey"],
   [FACET_COMMAND_KIND]: ["sealed"],
+  [CODE_HOST_FACET_COMMAND_KIND]: ["sealed"],
+  [RETIRE_CODE_HOST_COMMAND_KIND]: ["principalId"],
 };
 
 function text(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 512;
 }
 
+function principal(value: unknown): value is string {
+  return text(value) && value.trim().length > 0 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
 export function parseCommand(value: unknown): Command {
   if (!isRecord(value) || value.version !== SUPERVISOR_PROTOCOL_VERSION || !isCommandId(value.commandId) ||
-      !isCommandKind(value.kind) || !hasKeys(value, ["version", "commandId", "kind", ...COMMAND_FIELDS[value.kind]])) {
+      !isCommandKind(value.kind)) {
     throw new ProtocolError("command-malformed");
   }
+  const fields = ["version", "commandId", "kind", ...COMMAND_FIELDS[value.kind]];
+  if ((value.kind === "pairing-mint" || value.kind === CODE_HOST_FACET_COMMAND_KIND) && Object.hasOwn(value, "principalId")) {
+    if (!principal(value.principalId)) throw new ProtocolError("command-malformed");
+    fields.push("principalId");
+  }
+  if (value.kind === CODE_HOST_FACET_COMMAND_KIND && Object.hasOwn(value, "defaultForMachineUser")) {
+    if (value.defaultForMachineUser !== true || !principal(value.principalId)) throw new ProtocolError("command-malformed");
+    fields.push("defaultForMachineUser");
+  }
+  if (value.kind === RETIRE_CODE_HOST_COMMAND_KIND && Object.hasOwn(value, "reason")) {
+    if (value.reason !== "connection-expired") throw new ProtocolError("command-malformed");
+    fields.push("reason");
+  }
+  if (!hasKeys(value, fields)) throw new ProtocolError("command-malformed");
   switch (value.kind) {
     case "pause":
     case "cancel":
@@ -165,7 +199,11 @@ export function parseCommand(value: unknown): Command {
     case "retire-provider-instance":
       if (!text(value.providerKey)) throw new ProtocolError("command-malformed");
       break;
+    case RETIRE_CODE_HOST_COMMAND_KIND:
+      if (!principal(value.principalId)) throw new ProtocolError("command-malformed");
+      break;
     case FACET_COMMAND_KIND:
+    case CODE_HOST_FACET_COMMAND_KIND:
       parseEnvelope(value.sealed, value.commandId);
       break;
   }
@@ -227,6 +265,17 @@ export function parseTestimony(value: unknown, previousSequence = 0): Supervisor
     x25519Spki(value.environmentPublicKey);
     fields.push("environmentPublicKey");
   }
+  if (isRecord(value) && Object.hasOwn(value, "codeHost")) {
+    const entries = value.codeHost;
+    if (!Array.isArray(entries) || !entries.every(entry =>
+      check(entry, ["principalId", "commandId", "status", "expiresAt"], row => principal(row.principalId) &&
+        isCommandId(row.commandId) && (row.status === "withdrawn" ? row.expiresAt === null :
+          oneOf(["configured", "expired"], row.status) && isTimestamp(row.expiresAt)))) ||
+        new Set(entries.map(entry => entry.principalId)).size !== entries.length) {
+      throw new ProtocolError("testimony-malformed");
+    }
+    fields.push("codeHost");
+  }
   if (!hasKeys(value, fields) || value.version !== SUPERVISOR_PROTOCOL_VERSION ||
       !isTimestamp(value.reportedAt) || !text(value.bootId)) throw new ProtocolError("testimony-malformed");
   if (!isInteger(value.sequence, previousSequence + 1)) throw new ProtocolError("testimony-sequence");
@@ -241,10 +290,16 @@ export function parseTestimony(value: unknown, previousSequence = 0): Supervisor
     nullable(row.idleSince, isTimestamp));
   const election = nullable(value.restElection, item => check(item, ["electedAt", "horizonSeconds", "idleSince"], row =>
     isTimestamp(row.electedAt) && isInteger(row.horizonSeconds, 1) && isTimestamp(row.idleSince)));
-  const pairing = Array.isArray(value.pairing) && value.pairing.every(item =>
-    check(item, ["commandId", "outcome", "at", "expiresAt", "detail"], row =>
+  const pairing = Array.isArray(value.pairing) && value.pairing.every(item => {
+    const fields = ["commandId", "outcome", "at", "expiresAt", "detail"];
+    if (isRecord(item) && Object.hasOwn(item, "principalId")) {
+      if (!principal(item.principalId)) return false;
+      fields.push("principalId");
+    }
+    return check(item, fields, row =>
       isCommandId(row.commandId) && oneOf(["minted", "refused"], row.outcome) && isTimestamp(row.at) &&
-      nullable(row.expiresAt, isTimestamp) && nullable(row.detail, text)));
+      nullable(row.expiresAt, isTimestamp) && nullable(row.detail, text));
+  });
   const cognition = check(value.cognition, ["observability", "instances"], row =>
     oneOf(["per-instance", "coarse", "unavailable"], row.observability) && Array.isArray(row.instances) &&
     row.instances.every(item => check(item, ["providerKey", "instanceId", "status", "detail", "consumption"], instance =>

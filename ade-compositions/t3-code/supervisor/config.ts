@@ -30,6 +30,7 @@ export type SupervisorConfig = {
   t3Version: string;
   binT3Archive: string;
   binAws: string;
+  binGit: string;
   binRunuser: string;
   binSystemctl: string;
   binLoginctl: string;
@@ -105,6 +106,7 @@ export function loadConfig(env: Record<string, string | undefined>, readFile: (p
     t3Version,
     binT3Archive: absolute(env.SUPERVISOR_BIN_T3_ARCHIVE, "SUPERVISOR_BIN_T3_ARCHIVE"),
     binAws: absolute(env.SUPERVISOR_BIN_AWS, "SUPERVISOR_BIN_AWS"),
+    binGit: absolute(env.SUPERVISOR_BIN_GIT ?? "/usr/bin/git", "SUPERVISOR_BIN_GIT"),
     binRunuser: absolute(env.SUPERVISOR_BIN_RUNUSER, "SUPERVISOR_BIN_RUNUSER"),
     binSystemctl: absolute(env.SUPERVISOR_BIN_SYSTEMCTL, "SUPERVISOR_BIN_SYSTEMCTL"),
     binLoginctl: absolute(env.SUPERVISOR_BIN_LOGINCTL, "SUPERVISOR_BIN_LOGINCTL"),

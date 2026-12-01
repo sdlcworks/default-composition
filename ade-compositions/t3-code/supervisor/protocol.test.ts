@@ -13,12 +13,19 @@ test("SC-1 lifecycle commands accept only their declared fields and values", () 
   const version = 1;
   const commandId = "a-command";
   const publicKey = generateKeyPairSync("x25519").publicKey.export({ format: "der", type: "spki" }).toString("base64");
+  const sealed = {
+    version, commandId, ephemeralPublicKey: publicKey, nonce: Buffer.alloc(12).toString("base64"),
+    ciphertext: Buffer.from("fixture").toString("base64"), tag: Buffer.alloc(16).toString("base64"),
+  };
   const commands = [
     { version, commandId, kind: "pause", graceMilliseconds: 0 },
     { version, commandId, kind: "resume" },
     { version, commandId, kind: "cancel", graceMilliseconds: 5000 },
     { version, commandId, kind: "pairing-mint", recipientPublicKey: publicKey, ttlSeconds: 60, label: "device" },
     { version, commandId, kind: "retire-provider-instance", providerKey: "xai" },
+    { version, commandId, kind: "provided-cognition-facet", sealed },
+    { version, commandId, kind: "member-code-host-facet", sealed },
+    { version, commandId, kind: "retire-code-host-facet", principalId: "principal" },
   ];
   assert.equal(SUPERVISOR_COMMAND_KEY, "supervisor/commands/{lane}/{seq20}.json");
   assert.deepEqual(SUPERVISOR_COMMAND_KINDS, commands.map(({ kind }) => kind));
@@ -28,6 +35,8 @@ test("SC-1 lifecycle commands accept only their declared fields and values", () 
   }
   assert.throws(() => parseCommand({ ...commands[0], graceMilliseconds: Infinity }));
   assert.throws(() => parseCommand({ ...commands[3], recipientPublicKey: publicKey.slice(0, -1) }));
+  assert.deepEqual(parseCommand({ ...commands[3], principalId: "co-worker" }), { ...commands[3], principalId: "co-worker" });
+  assert.throws(() => parseCommand({ ...commands[3], principalId: " " }));
   assert.throws(() => parseCommand({ ...commands[3], label: "x".repeat(513) }));
   assert.throws(() => parseCommand({ ...commands[1], commandId: "../outside" }));
 });

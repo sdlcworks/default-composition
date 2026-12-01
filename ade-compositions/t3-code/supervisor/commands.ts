@@ -2,15 +2,17 @@ import type { KeyObject } from "node:crypto";
 import type { IdlenessWindow } from "./activity/idleness.ts";
 import type { CommandDelivery } from "./channel/lane.ts";
 import { FacetError, parseFacet, type ProviderInstanceSeeder } from "./cognition/seed.ts";
+import { parseCodeHostFacet, type GitCredentialStore } from "./code-host/credentials.ts";
 import { PairingOutputError } from "./pairing/mint.ts";
-import { FACET_BOX_CONTEXT, openEnvelope, sealPairing } from "./pairing/seal.ts";
-import { FACET_COMMAND_KIND, type Acknowledgement, type Command, type Lane } from "./protocol.ts";
+import { CODE_HOST_BOX_CONTEXT, FACET_BOX_CONTEXT, openEnvelope, sealPairing } from "./pairing/seal.ts";
+import { CODE_HOST_FACET_COMMAND_KIND, FACET_COMMAND_KIND, RETIRE_CODE_HOST_COMMAND_KIND, type Acknowledgement, type Command, type Lane } from "./protocol.ts";
 import type { TestimonyState } from "./testimony.ts";
 
 export type CommandContext = {
   testimony: TestimonyState;
   idleness: IdlenessWindow;
   seeder: ProviderInstanceSeeder;
+  codeHost?: Pick<GitCredentialStore, "replace" | "offerDefault" | "scopePairing">;
   privateKey: KeyObject;
   now: () => number;
   setPaused: (paused: boolean) => boolean;
@@ -43,6 +45,7 @@ async function pair(command: Extract<Command, { kind: "pairing-mint" }>, ctx: Co
   let detail: string | null = null;
   const at = ctx.now();
   try {
+    if (command.principalId) await ctx.codeHost?.scopePairing(command.principalId);
     link = await ctx.mint(command.ttlSeconds, command.label);
     const sealed = sealPairing(link, command.recipientPublicKey, command.commandId);
     await ctx.writePairingObject(command.commandId, sealed);
@@ -57,6 +60,7 @@ async function pair(command: Extract<Command, { kind: "pairing-mint" }>, ctx: Co
     at: new Date(at).toISOString(),
     expiresAt: detail === null ? new Date(at + command.ttlSeconds * 1000).toISOString() : null,
     detail,
+    ...(command.principalId !== undefined && { principalId: command.principalId }),
   });
   return detail;
 }
@@ -79,6 +83,40 @@ async function applyFacet(command: Extract<Command, { kind: typeof FACET_COMMAND
     }
   } catch (error) {
     return error instanceof FacetError ? error.message : "facet-configuration-refused";
+  } finally {
+    plaintext.fill(0);
+  }
+}
+
+async function applyCodeHostFacet(
+  command: Extract<Command, { kind: typeof CODE_HOST_FACET_COMMAND_KIND }>, ctx: CommandContext,
+): Promise<string | null> {
+  if (!ctx.codeHost) return "code-host-configuration-unavailable";
+  let plaintext: Buffer;
+  try {
+    plaintext = openEnvelope(command.sealed, ctx.privateKey, command.commandId, CODE_HOST_BOX_CONTEXT);
+  } catch {
+    return "code-host-envelope-refused";
+  }
+  try {
+    let facet;
+    try {
+      facet = parseCodeHostFacet(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(plaintext));
+    } catch {
+      return "code-host-facet-malformed";
+    }
+    try {
+      if (command.principalId !== undefined && command.principalId !== facet.principal) return "code-host-principal-mismatch";
+      const connection = facet.connections[0];
+      const expiresAt = connection.expires_at;
+      const status = Date.parse(expiresAt) <= ctx.now() ? "expired" : "configured";
+      await ctx.codeHost.replace(facet.principal, status === "expired" ? { status } : connection);
+      if (command.defaultForMachineUser) await ctx.codeHost.offerDefault(facet.principal);
+      ctx.testimony.witnessCodeHost({ principalId: facet.principal, commandId: command.commandId, status, expiresAt });
+      return status === "expired" ? "connection-expired" : null;
+    } finally {
+      facet.connections.length = 0;
+    }
   } finally {
     plaintext.fill(0);
   }
@@ -129,6 +167,16 @@ async function handle(command: Command, ctx: CommandContext): Promise<string | n
     }
     case FACET_COMMAND_KIND:
       return applyFacet(command, ctx);
+    case CODE_HOST_FACET_COMMAND_KIND:
+      return applyCodeHostFacet(command, ctx);
+    case RETIRE_CODE_HOST_COMMAND_KIND: {
+      if (!ctx.codeHost) return "code-host-configuration-unavailable";
+      const status = command.reason === "connection-expired" ? "expired" : "withdrawn";
+      await ctx.codeHost.replace(command.principalId, { status });
+      const expiresAt = status === "expired" ? new Date(ctx.now()).toISOString() : null;
+      ctx.testimony.witnessCodeHost({ principalId: command.principalId, commandId: command.commandId, status, expiresAt });
+      return null;
+    }
   }
 }
 

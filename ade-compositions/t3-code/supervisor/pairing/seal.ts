@@ -9,7 +9,8 @@ import { isCommandId, MAX_SEALED_BYTES, parseEnvelope, x25519Spki, type SealedEn
 
 export const PAIRING_BOX_CONTEXT = "sdlc-pairing-v1";
 export const FACET_BOX_CONTEXT = "sdlc-provided-cognition-v1";
-type Context = typeof PAIRING_BOX_CONTEXT | typeof FACET_BOX_CONTEXT;
+export const CODE_HOST_BOX_CONTEXT = "sdlc-code-host-v1";
+type Context = typeof PAIRING_BOX_CONTEXT | typeof FACET_BOX_CONTEXT | typeof CODE_HOST_BOX_CONTEXT;
 
 function publicKey(encoded: string): KeyObject {
   return createPublicKey({ key: x25519Spki(encoded), format: "der", type: "spki" });

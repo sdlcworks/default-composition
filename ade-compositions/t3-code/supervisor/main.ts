@@ -1,5 +1,6 @@
 import type { KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -7,6 +8,7 @@ import { IdlenessWindow } from "./activity/idleness.ts";
 import { observeTerminal } from "./activity/terminal.ts";
 import type { SupervisorChannel } from "./channel/lane.ts";
 import { createS3Channel } from "./channel/s3-lane.ts";
+import { GitCredentialStore } from "./code-host/credentials.ts";
 import { UnavailableConsumption, type ConsumptionReader } from "./cognition/consumption.ts";
 import { UndiscoveredSeeder, type ProviderInstanceSeeder } from "./cognition/seed.ts";
 import { CommandConsumer, dispatch, type CommandContext } from "./commands.ts";
@@ -29,6 +31,7 @@ type SupervisorDependencies = {
   environmentKey: { publicKey: string; privateKey: KeyObject };
   channel: SupervisorChannel;
   seeder: ProviderInstanceSeeder;
+  codeHost?: GitCredentialStore;
   consumption: ConsumptionReader;
   install: () => Promise<void>;
   address: () => Promise<string>;
@@ -62,6 +65,7 @@ export async function runSupervisor(config: SupervisorConfig, deps: SupervisorDe
 
   const publish = async (force = true): Promise<void> => {
     const time = now();
+    testimony.expireCodeHost(time);
     const signature = testimony.signature();
     if (!force && signature === lastSignature && time >= lastReportedAt &&
         time - lastReportedAt < config.heartbeatSeconds * 1000) return;
@@ -99,7 +103,7 @@ export async function runSupervisor(config: SupervisorConfig, deps: SupervisorDe
   };
 
   const ctx: CommandContext = {
-    testimony, idleness, seeder: deps.seeder, now, privateKey: deps.environmentKey.privateKey,
+    testimony, idleness, seeder: deps.seeder, codeHost: deps.codeHost, now, privateKey: deps.environmentKey.privateKey,
     setPaused(next) {
       const previous = paused;
       paused = next;
@@ -223,36 +227,42 @@ async function main(): Promise<void> {
       }
     }
     if (!awsRegion) return;
-    await runSupervisor(config, {
-      bootId, environmentKey, channel: createS3Channel(config, awsRegion),
-      seeder: new UndiscoveredSeeder(), consumption: new UnavailableConsumption(),
-      install: () => ensureInstalled(config, user, { run: runExecutable }),
-      address: () => privateAddress(fetch),
-      serve: host => configureAndStart(config, user, host, { run: runExecutable, fetch }),
-      stopService: () => stopService(config, user, runExecutable),
-      async startRelay(host) {
-        const server = await startCallbackRelay({
-          host, port: config.relayPort, targetUid: user.uid,
-          targetDir: user.name === "devbox" && user.home === "/home/devbox" ? CALLBACK_TARGET_DIR : join(user.home, ".sdlc/conveyed-callbacks"),
-        });
-        server.on("error", () => report("callback-relay-unavailable"));
-        return () => new Promise((resolve, reject) => {
-          server.close(error => error ? reject(error) : resolve());
-          server.closeAllConnections();
-        });
-      },
-      readOrchestration: (host, now) => readOrchestration({ host, port: config.adePort, fetch, runT3: args => runT3(config, user, runExecutable, args) }, now),
-      observeTerminal: now => observeTerminal({
-        bootId,
-        async listClients(uid, socket) {
-          const list = await runAsUser(config, findUser(uid), runExecutable, "/usr/bin/tmux", ["-S", socket, "list-clients", "-F", "#{client_activity}"]);
-          return list.trim() ? list.trim().split("\n").map(line => Number(line) * 1000) : [];
+    const codeHost = new GitCredentialStore(await mkdtemp("/run/sdlc-code-host-"), user.uid);
+    try {
+      await codeHost.install(args => runAsUser(config, user, runExecutable, config.binGit, args));
+      await runSupervisor(config, {
+        bootId, environmentKey, channel: createS3Channel(config, awsRegion),
+        seeder: new UndiscoveredSeeder(), codeHost, consumption: new UnavailableConsumption(),
+        install: () => ensureInstalled(config, user, { run: runExecutable }),
+        address: () => privateAddress(fetch),
+        serve: host => configureAndStart(config, user, host, { run: runExecutable, fetch }),
+        stopService: () => stopService(config, user, runExecutable).finally(() => codeHost.clear()),
+        async startRelay(host) {
+          const server = await startCallbackRelay({
+            host, port: config.relayPort, targetUid: user.uid,
+            targetDir: user.name === "devbox" && user.home === "/home/devbox" ? CALLBACK_TARGET_DIR : join(user.home, ".sdlc/conveyed-callbacks"),
+          });
+          server.on("error", () => report("callback-relay-unavailable"));
+          return () => new Promise((resolve, reject) => {
+            server.close(error => error ? reject(error) : resolve());
+            server.closeAllConnections();
+          });
         },
-      }, now),
-      mint: (ttl, label) => mintPairing(ttl, label, args => runT3(config, user, runExecutableBytes, args)),
-      sync: async () => { await runExecutable(config.binSync, [], 30_000); },
-      startCancel, now: Date.now, wait, signal: termination.signal, report,
-    });
+        readOrchestration: (host, now) => readOrchestration({ host, port: config.adePort, fetch, runT3: args => runT3(config, user, runExecutable, args) }, now),
+        observeTerminal: now => observeTerminal({
+          bootId,
+          async listClients(uid, socket) {
+            const list = await runAsUser(config, findUser(uid), runExecutable, "/usr/bin/tmux", ["-S", socket, "list-clients", "-F", "#{client_activity}"]);
+            return list.trim() ? list.trim().split("\n").map(line => Number(line) * 1000) : [];
+          },
+        }, now),
+        mint: (ttl, label) => mintPairing(ttl, label, args => runT3(config, user, runExecutableBytes, args)),
+        sync: async () => { await runExecutable(config.binSync, [], 30_000); },
+        startCancel, now: Date.now, wait, signal: termination.signal, report,
+      });
+    } finally {
+      await codeHost.clear();
+    }
   } finally {
     clearTimeout(deadline);
     process.removeListener("SIGTERM", term);

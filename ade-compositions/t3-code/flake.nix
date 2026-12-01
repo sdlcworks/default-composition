@@ -22,6 +22,7 @@
           text = if pin.designated then ''
             export SUPERVISOR_BIN_T3_ARCHIVE=${t3Archive}
             export SUPERVISOR_T3_VERSION=${pkgs.lib.escapeShellArg pin.version}
+            export SUPERVISOR_BIN_GIT=${pkgs.git}/bin/git
             export SUPERVISOR_BIN_AWS=${pkgs.awscli2}/bin/aws
             export SUPERVISOR_BIN_TAR=${pkgs.gnutar}/bin/tar
             export SUPERVISOR_BIN_SYNC=${pkgs.coreutils}/bin/sync
