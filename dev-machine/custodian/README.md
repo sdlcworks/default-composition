@@ -19,15 +19,14 @@ organization and offering.
 
 The entitlement intent resolves the anchor but omits its project ID. The
 custodian checks the configured name against that anchor before using the
-configured ID. All platform intents use the operator project secret in the `X-Api-Secret` header.
-The public archives are fetched separately over HTTPS and verified against
-the designated SHA-256.
+configured ID. All platform intents use the operator project secret in the
+`X-Api-Secret` header. The public archives are fetched separately over HTTPS
+and verified against the designated SHA-256.
 
-QA conduction read projects status and predecessor lineage. It omits the
-pinned composition, active horizon, and lane address. The platform
-chooses whether a witnessed resume renews the recorded ceiling. The current QA intents
-also lack an operator read for withdrawal signals, a member-act relay,
-a presence write, a session pairing delivery, and a cognition usage
-attestation. The adapters surface named refusals at those boundaries.
-The member-act refusal currently prevents a configured custodian from
-completing its first convergence tick.
+Conduction reads supply status and predecessor lineage. The platform chooses
+whether a witnessed resume renews the recorded ceiling. The custodian reads
+lane addresses and withdrawal signals for the seated conduction. It handles
+pending member acts before acknowledging them, publishes presence for the
+current conduction, and retries usage with the original witness and counts.
+The supervisor seals pairing for the requesting member's public key and the
+custodian relays that envelope for single-use pickup by the member's session.

@@ -109,6 +109,9 @@ function appendLifecycle(
         if (demand && world.nowMs - demand.startedAt >= PAIRING_WAIT_SECONDS * 1000) {
           discardPairing(act.actId);
           ack(act, refused("pairing-timeout"));
+        } else if (demand && Object.hasOwn(demand, "privateKeyPkcs8B64")) {
+          discardPairing(act.actId);
+          ack(act, refused("pairing-delivery-interrupted"));
         } else if (latest?.state !== "executing" || machine.testimony?.readiness.state !== "ready" ||
             (demand && demand.laneTaskId !== latest.taskId)) {
           discardPairing(act.actId);
@@ -231,15 +234,15 @@ function appendPresence(
   const minted = ready && testimony?.pairing.some(pair => pair.outcome === "minted" &&
     pair.expiresAt !== null && Date.parse(pair.expiresAt) > world.nowMs);
   const presence: Presence = {
-    machineName: name, machineKey: key, standing,
+    conductionId: latest.taskId, machineName: name, machineKey: key, standing,
     brokerAddress: world.brokerAddress ?? (world.brokerMachineDomain ? `https://${name}.${world.brokerMachineDomain}` : ""),
     pairingStanding: pending ? "pending" : minted ? "minted" : "none",
     wakingProgress: standing === "running" ? "ready" : standing === "waking" ?
       (latest.state === "executing" ? "booting" : "provisioning") : null,
   };
   const last = world.state.presence[key];
-  if (!last || last.standing !== presence.standing || last.pairingStanding !== presence.pairingStanding ||
-      last.wakingProgress !== presence.wakingProgress || last.brokerAddress !== presence.brokerAddress) {
+  if (!last || last.conductionId !== presence.conductionId || last.standing !== presence.standing ||
+      last.pairingStanding !== presence.pairingStanding || last.wakingProgress !== presence.wakingProgress || last.brokerAddress !== presence.brokerAddress) {
     actions.push({ machineKey: key, kind: "PublishPresence", presence });
   }
 }
@@ -249,7 +252,9 @@ export function commandReceiptKey(taskId: string, commandId: string): string {
 }
 
 export function decide(world: World): Action[] {
-  const actions: Action[] = [];
+  const actions: Action[] = Object.entries(world.state.pendingUsage).map(([key, pending]) => ({
+    machineKey: "", kind: "RecordUsage", key, ...pending,
+  }));
   const allocations = new Map(world.allocations.map(allocation => [keyOf(allocation), allocation]));
   const acts = new Map<string, MemberAct[]>();
   const seen = new Set<string>();
@@ -279,10 +284,12 @@ export function decide(world: World): Action[] {
       if (latest && machine.testimony) witnesses.push({ span: latest, testimony: machine.testimony });
       for (const { span, testimony } of witnesses) {
         const prev = world.state.attested;
-        const { facts, next } = foldUsage(prev, testimony, { ...identity, machineTaskSpan: span.reservationKey });
-        const byKey = new Map(facts.map(fact => [usageKey(fact.machineTaskSpan, fact.instanceId), fact]));
+        const { facts, next } = foldUsage(prev, testimony, {
+          ...identity, machineTaskSpan: span.taskId, reservationKey: span.reservationKey,
+        });
+        const byKey = new Map(facts.map(fact => [usageKey(span.reservationKey, fact.instanceId), fact]));
         for (const [sampleKey, sample] of Object.entries(next)) {
-          if (prev[sampleKey] !== sample) {
+          if (prev[sampleKey] !== sample && !Object.hasOwn(world.state.pendingUsage, sampleKey)) {
             actions.push({ machineKey: key, kind: "RecordUsage", key: sampleKey, sample, fact: byKey.get(sampleKey) });
           }
         }

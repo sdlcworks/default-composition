@@ -1,4 +1,4 @@
-import { SUPERVISOR_PROTOCOL_VERSION } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import { parseEnvelope, SUPERVISOR_PROTOCOL_VERSION, type SealedEnvelope } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
 import { assertPortsWired } from "./adapters/unwired.ts";
 import { PAIRING_TTL_SECONDS } from "./constants.ts";
 import { commandReceiptKey, decide, keyOf, latestSpan } from "./decide.ts";
@@ -6,7 +6,6 @@ import type {
   Action, Allocation, CustodianState, MachineIdentity, MachineView, Outcome, SpanView, World,
 } from "./model.ts";
 import { sha256hex } from "./names.ts";
-import { createPairingKeypair, openPairing, pairingPublicKey } from "./pairing/open.ts";
 import { PortRefusal, PortUnwired, type Ports } from "./ports.ts";
 
 type Report = (event: string) => void;
@@ -50,11 +49,12 @@ export async function readWorld(
     return { address, testimony };
   };
   const entries = await Promise.all([...known].map(async ([key, identity]): Promise<[string, MachineView]> => {
-    const [spans, withdrawn, retireSignals] = await Promise.all([
-      ports.tasks.listSpans(key, identity), ports.entitlement.withdrawnPrincipals(identity), ports.custody.retireSignals(identity),
+    const [spans, withdrawn] = await Promise.all([
+      ports.tasks.listSpans(key, identity), ports.entitlement.withdrawnPrincipals(identity),
     ]);
     const latest = latestSpan(spans);
-    const [{ address, testimony }, ...priorWitnesses] = await Promise.all([
+    const [retireSignals, { address, testimony }, ...priorWitnesses] = await Promise.all([
+      latest ? ports.custody.retireSignals(identity, latest.taskId) : [],
       readSpan(latest),
       ...spans.filter(span => span !== latest).map(async span => {
         const prior = await readSpan(span);
@@ -93,35 +93,41 @@ async function pairing(
   ports: Ports, world: World, save: SaveState, action: Extract<Action, { kind: "Pairing" }>, report: Report,
 ): Promise<void> {
   const { act, laneTaskId, address } = action;
-  const { actId } = act;
+  const { actId, recipientPublicKey } = act;
+  if (!recipientPublicKey) throw new PortRefusal("pairing-recipient-absent");
   const { state, nowMs } = world;
+  const commandId = sha256hex(act.sessionRef);
   let demand = Object.hasOwn(state.pairing, actId) ? state.pairing[actId] : undefined;
-  let recipientPublicKey: string | undefined;
   if (!demand) {
-    const pair = createPairingKeypair();
-    demand = {
-      commandId: sha256hex(actId), privateKeyPkcs8B64: pair.privateKeyPkcs8B64,
-      laneTaskId, sessionRefDigest: sha256hex(act.sessionRef), startedAt: nowMs,
-    };
-    recipientPublicKey = pair.publicKeySpkiB64;
+    demand = { commandId, laneTaskId, startedAt: nowMs };
     await save({ pairing: { ...state.pairing, [actId]: demand } });
   }
-  if (demand.sessionRefDigest !== sha256hex(act.sessionRef)) return;
+  if (demand.commandId !== commandId) return;
   if (!demand.sent) {
     await ports.lane.sendCommand(address, {
       version: SUPERVISOR_PROTOCOL_VERSION, kind: "pairing-mint", commandId: demand.commandId,
-      recipientPublicKey: recipientPublicKey ?? pairingPublicKey(demand.privateKeyPkcs8B64),
+      recipientPublicKey,
       ttlSeconds: PAIRING_TTL_SECONDS, label: "sdlc-" + actId.slice(0, 8),
     });
     await save({ pairing: { ...state.pairing, [actId]: { ...demand, sent: true } } });
     return;
   }
 
+  const result = world.machines[action.machineKey]?.testimony?.pairing.find(pair => pair.commandId === demand.commandId);
+  if (!result) return;
+  if (result.outcome === "refused") {
+    await save({ pairing: without(state.pairing, actId) });
+    await acknowledge(ports, state, save, actId, { kind: "refused", name: "pairing-mint-failed" });
+    return;
+  }
+  const expiresAt = result.expiresAt;
+  if (!expiresAt) throw new PortRefusal("pairing-expiry-absent");
   const sealed = await ports.lane.takePairing(address, demand.commandId);
   if (!sealed) return;
-  let link: string;
+  let envelope: SealedEnvelope;
   try {
-    link = openPairing(sealed, demand.privateKeyPkcs8B64, demand.commandId);
+    const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(sealed));
+    envelope = parseEnvelope(raw, demand.commandId);
   } catch {
     await save({ pairing: without(state.pairing, actId) });
     await acknowledge(ports, state, save, actId, { kind: "refused", name: "pairing-envelope-invalid" });
@@ -135,7 +141,7 @@ async function pairing(
     outcomes: { ...state.outcomes, [actId]: { outcome: interrupted, acknowledged: false } },
   });
   try {
-    await ports.pairing.deliver(act.sessionRef, link);
+    await ports.pairing.deliver({ sessionRef: act.sessionRef, conductionId: laneTaskId, envelope, expiresAt });
     await save({ outcomes: { ...state.outcomes, [actId]: { outcome: served, acknowledged: false } } });
   } catch (error) {
     if (error instanceof PortUnwired) throw error;
@@ -232,10 +238,20 @@ async function execute(ports: Ports, world: World, save: SaveState, action: Acti
       await ports.presence.publish(action.presence);
       await save({ presence: { ...state.presence, [key]: action.presence } });
       return;
-    case "RecordUsage":
-      if (action.fact) await ports.usage.attest(action.fact);
-      await save({ attested: { ...state.attested, [action.key]: action.sample } });
+    case "RecordUsage": {
+      const { key, sample, fact } = action;
+      if (fact) {
+        if (!Object.hasOwn(state.pendingUsage, key)) {
+          await save({ pendingUsage: { ...state.pendingUsage, [key]: { sample, fact } } });
+        }
+        await ports.usage.attest(fact);
+      }
+      await save({
+        attested: { ...state.attested, [key]: sample },
+        pendingUsage: without(state.pendingUsage, key),
+      });
       return;
+    }
     case "SendCommand": {
       const receipt = commandReceiptKey(action.taskId, action.command.commandId);
       if (!state.sentCommands[receipt]) {

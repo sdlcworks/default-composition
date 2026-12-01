@@ -1,3 +1,4 @@
+import { generateEnvironmentKey } from "../../../ade-compositions/t3-code/supervisor/pairing/seal.ts";
 import type { Command, SupervisorTestimony } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
 import type { MachineRegistration } from "../../access-broker/src/machines.ts";
 import { emptyState } from "../src/model.ts";
@@ -5,7 +6,7 @@ import type {
   Allocation, CognitionUsageFact, CompositionRelease, LaneAddress, MemberAct, Outcome, Presence, SpanView, World,
 } from "../src/model.ts";
 import { machineKey, reservationKey } from "../src/names.ts";
-import type { Ports } from "../src/ports.ts";
+import type { PairingConveyor, Ports } from "../src/ports.ts";
 
 export const now = Date.parse("2026-11-30T12:00:00Z");
 export const at = new Date(now).toISOString();
@@ -26,8 +27,13 @@ export const release: CompositionRelease = {
   snapshotLocator: "locator", closureIdentity: "closure",
 };
 
+export const pairingRecipient = generateEnvironmentKey();
+
 export function act(kind: MemberAct["kind"], actId: string = kind): MemberAct {
-  return { ...identity, kind, actId, at, sessionRef: "session-for-" + actId };
+  return {
+    ...identity, kind, actId, at, sessionRef: "session-for-" + actId,
+    ...(kind === "pairing" && { recipientPublicKey: pairingRecipient.publicKey }),
+  };
 }
 
 export function span(state: SpanView["state"], overrides: Partial<SpanView> = {}): SpanView {
@@ -71,7 +77,7 @@ export function fakes(view = world()) {
   const facts: CognitionUsageFact[] = [];
   const commands: Command[] = [];
   const acknowledgements: Array<{ actId: string; outcome: Outcome }> = [];
-  const delivered: Array<{ sessionRef: string; link: string }> = [];
+  const delivered: Array<Parameters<PairingConveyor["deliver"]>[0]> = [];
   const pairing = new Map<string, Uint8Array>();
   const ports: Ports = {
     entitlement: {
@@ -128,7 +134,7 @@ export function fakes(view = world()) {
       async remove(machineName) { calls.push(["remove", machineName]); },
     },
     presence: { async publish(presence) { published.push(presence); } },
-    pairing: { async deliver(sessionRef, link) { delivered.push({ sessionRef, link }); } },
+    pairing: { async deliver(delivery) { delivered.push(delivery); } },
     usage: { async attest(fact) { facts.push(fact); } },
     custody: { async retireSignals() { return view.retireSignals; } },
     clock: { now: () => view.nowMs },

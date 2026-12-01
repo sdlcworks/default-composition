@@ -1,21 +1,11 @@
 // sdlc:claim node:dev-machine-custodian
 import assert from "node:assert/strict";
-import { execFile as exec } from "node:child_process";
-import { createHash } from "node:crypto";
-import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:https";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
-import { getCACertificates, setDefaultCACertificates } from "node:tls";
-import { promisify } from "node:util";
 import { PlatformHttp } from "../src/adapters/platform-http.ts";
 import { platformComposition, platformEntitlement } from "../src/adapters/platform-readback.ts";
 import { PortRefusal, PortTransportFault } from "../src/ports.ts";
-import { fakePlatform, rejection, success } from "./platform-server.ts";
+import { fakePlatform, publishedComposition, rejection, success } from "./platform-server.ts";
 
-const execFile = promisify(exec);
 const scope = {
   organizationId: "customer-1", componentName: "dev machine", projectName: "origin", projectId: "project-id",
   witnessHorizonSeconds: 90,
@@ -92,46 +82,9 @@ test("refuses an unseated anchor and an approved entry without allocation eviden
 });
 
 test("resolves a designation and verifies its TAR meaning without forwarding the operator project secret", async t => {
-  const directory = await mkdtemp(join(tmpdir(), "custodian-publication-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const certFile = join(directory, "cert.pem");
-  const keyFile = join(directory, "key.pem");
-  await execFile("openssl", [
-    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
-    "-addext", "subjectAltName=IP:127.0.0.1", "-out", certFile, "-keyout", keyFile,
-  ]);
-  const cert = await readFile(certFile, "utf8");
-  const trust = getCACertificates("default");
-  setDefaultCACertificates([...trust, cert]);
-  t.after(() => setDefaultCACertificates(trust));
-
-  const meaning = JSON.stringify({ entry_locus: "default", closure_identity: "closure-1", output_schema: {} });
-  await writeFile(join(directory, ".sdlc-task-meaning.json"), meaning);
-  const { stdout: archive } = await execFile("tar", [
-    "--create", "--file=-", "--format=ustar", "--directory", directory, ".sdlc-task-meaning.json",
-  ], { encoding: "buffer" });
-  const seen: unknown[] = [];
-  const publication = createServer({ cert, key: await readFile(keyFile) }, (request, response) => {
-    seen.push([request.method, request.url, request.headers.authorization, request.headers["x-api-secret"]]);
-    response.end(archive);
-  });
-  t.after(async () => {
-    publication.close();
-    publication.closeAllConnections();
-    await once(publication, "close");
-  });
-  publication.listen(0, "127.0.0.1");
-  await once(publication, "listening");
-  const address = publication.address();
-  assert.ok(address && typeof address === "object");
-  const uri = "https://127.0.0.1:" + address.port + "/artifact.tar";
-  const packageName = "composition-package-t3-code";
-  const digest = createHash("sha256").update(archive).digest("hex");
+  const { designated, seen } = await publishedComposition(t);
+  const { package: packageName, composition: { uri, archive_sha256: digest } } = designated;
   const path = "/releases/composition-package-t3-code/designation";
-  const designated = {
-    package: packageName, version: "release-1",
-    composition: { artifact_identity: "artifact-1", uri, archive_sha256: digest },
-  };
   const origin = await fakePlatform(t, [
     { method: "GET", path, response: success(designated) },
     { method: "GET", path, response: success(designated) },

@@ -1,11 +1,11 @@
 import type { SupervisorTestimony, Tokens } from "../../../../ade-compositions/t3-code/supervisor/protocol.ts";
 import type { AttestedSample, CognitionUsageFact, MachineIdentity } from "../model.ts";
 
-type UsageIds = MachineIdentity & { machineTaskSpan: string };
+type UsageIds = MachineIdentity & { machineTaskSpan: string; reservationKey: string };
 const ZERO_TOKENS = { input: 0, output: 0, cache: 0 };
 
-export function usageKey(taskSpan: string, instanceId: string): string {
-  return taskSpan + "|" + instanceId;
+export function usageKey(reservationKey: string, instanceId: string): string {
+  return reservationKey + "|" + instanceId;
 }
 
 function tokenDelta(current: Tokens | null, previous: Tokens | null): Tokens | null {
@@ -22,7 +22,7 @@ export function foldUsage(prev: Record<string, AttestedSample>, testimony: Super
   const next = { ...prev };
   for (const { consumption, providerKey, instanceId } of testimony.cognition.instances) {
     if (consumption === null) continue;
-    const key = usageKey(ids.machineTaskSpan, instanceId);
+    const key = usageKey(ids.reservationKey, instanceId);
     const last = next[key];
     if (last && testimony.sequence <= last.watermark) continue;
     const requests = consumption.requests - (last?.requests ?? 0);

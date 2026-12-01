@@ -1,4 +1,4 @@
-import type { Command, SupervisorTestimony } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import type { Command, SealedEnvelope, SupervisorTestimony } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
 import type { MachineRegistration } from "../../access-broker/src/machines.ts";
 import type {
   Allocation, CognitionUsageFact, CompositionRelease, CustodianState, Demand, LaneAddress, MachineIdentity,
@@ -40,13 +40,13 @@ export interface PresencePublisher {
   publish(presence: Presence): Promise<void>;
 }
 export interface PairingConveyor {
-  deliver(sessionRef: string, link: string): Promise<void>;
+  deliver(delivery: { sessionRef: string; conductionId: string; envelope: SealedEnvelope; expiresAt: string }): Promise<void>;
 }
 export interface UsageAttestor {
   attest(fact: CognitionUsageFact): Promise<void>;
 }
 export interface CustodyWatcher {
-  retireSignals(identity?: MachineIdentity): Promise<RetireSignal[]>;
+  retireSignals(identity: MachineIdentity, taskId: string): Promise<RetireSignal[]>;
 }
 export interface Clock {
   now(): number;

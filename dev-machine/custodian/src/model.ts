@@ -13,6 +13,7 @@ export type MemberAct = MachineIdentity & {
   actId: string;
   kind: "arrival" | "start" | "upgrade" | "retire" | "pairing";
   sessionRef: string;
+  recipientPublicKey?: string;
   at: string;
 };
 export type CompositionRelease = {
@@ -50,6 +51,7 @@ export type OpenAndDispatchInput = {
   recoveryGrade: "resumable";
 };
 export type Presence = {
+  conductionId: string;
   machineName: string;
   machineKey: string;
   standing: Standing;
@@ -75,9 +77,7 @@ export type CognitionUsageFact = {
 export type AttestedSample = { watermark: number; requests: number; tokens: Tokens | null };
 export type PairingDemand = {
   commandId: string;
-  privateKeyPkcs8B64: string;
   laneTaskId: string;
-  sessionRefDigest: string;
   startedAt: number;
   sent?: boolean;
 };
@@ -85,6 +85,7 @@ export type PairingCleanup = { commandId: string; laneTaskId: string };
 
 export type CustodianState = {
   attested: Record<string, AttestedSample>;
+  pendingUsage: Record<string, { sample: AttestedSample; fact: CognitionUsageFact }>;
   pairing: Record<string, PairingDemand>;
   pairingCleanup: Record<string, PairingCleanup>;
   lastAddress: Record<string, PrivateAddress>;
@@ -98,7 +99,7 @@ export type CustodianState = {
 
 export function emptyState(): CustodianState {
   return {
-    attested: {}, pairing: {}, pairingCleanup: {}, lastAddress: {}, machines: {}, retired: {},
+    attested: {}, pendingUsage: {}, pairing: {}, pairingCleanup: {}, lastAddress: {}, machines: {}, retired: {},
     presence: {}, outcomes: {}, sentCommands: {}, upgrades: {},
   };
 }
