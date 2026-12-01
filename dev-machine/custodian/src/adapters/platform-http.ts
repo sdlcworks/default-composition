@@ -12,9 +12,9 @@ const requestTimeoutMs = 30_000;
 
 export class PlatformHttp {
   private readonly origin: string;
-  private readonly authorization: string;
+  private readonly apiSecret: string;
 
-  constructor(url: string, bearer: string) {
+  constructor(url: string, apiSecret: string) {
     const parsed = URL.parse(url);
     if (!parsed || !["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password ||
         parsed.pathname !== "/" || parsed.search || parsed.hash) {
@@ -23,13 +23,13 @@ export class PlatformHttp {
     if (parsed.protocol === "http:" && !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) {
       throw new PortRefusal("platform-url-insecure");
     }
-    if (!bearer || /[^!-~]/.test(bearer)) throw new PortRefusal("platform-bearer-invalid");
+    if (!apiSecret || /[^!-~]/.test(apiSecret)) throw new PortRefusal("platform-api-secret-invalid");
     this.origin = parsed.origin;
-    this.authorization = "Bearer " + bearer;
+    this.apiSecret = apiSecret;
   }
 
   async intent<T>(path: string, schema: ZodType<T>, body?: object): Promise<T> {
-    const headers = new Headers({ accept: "application/json", authorization: this.authorization });
+    const headers = new Headers({ accept: "application/json", "X-Api-Secret": this.apiSecret });
     if (body !== undefined) headers.set("content-type", "application/json");
     let response: Response;
     try {

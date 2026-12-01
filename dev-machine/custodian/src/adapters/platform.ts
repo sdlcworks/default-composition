@@ -4,7 +4,7 @@ import { PlatformHttp } from "./platform-http.ts";
 import { platformComposition, platformEntitlement, type OfferingScope } from "./platform-readback.ts";
 import type { PlatformPorts } from "./unwired.ts";
 
-type PlatformConfig = OfferingScope & { url: string; bearer: string; compositionPackage: string };
+type PlatformConfig = OfferingScope & { url: string; apiSecret: string; compositionPackage: string };
 
 export function platformConfig(env: NodeJS.ProcessEnv): PlatformConfig {
   function required(key: string): string {
@@ -19,7 +19,7 @@ export function platformConfig(env: NodeJS.ProcessEnv): PlatformConfig {
   }
   return {
     url: required("CUSTODIAN_PLATFORM_URL"),
-    bearer: required("CUSTODIAN_PLATFORM_BEARER"),
+    apiSecret: required("CUSTODIAN_PLATFORM_API_SECRET"),
     organizationId: required("CUSTODIAN_ORGANIZATION_ID"),
     componentName: required("CUSTODIAN_OFFERING_COMPONENT"),
     projectName: required("CUSTODIAN_ANCHOR_PROJECT"),
@@ -30,7 +30,7 @@ export function platformConfig(env: NodeJS.ProcessEnv): PlatformConfig {
 }
 
 export function createPlatformPorts(config: PlatformConfig): PlatformPorts {
-  const http = new PlatformHttp(config.url, config.bearer);
+  const http = new PlatformHttp(config.url, config.apiSecret);
   const { reader, withdrawalEvidence } = platformEntitlement(http, config);
   return {
     entitlement: reader,

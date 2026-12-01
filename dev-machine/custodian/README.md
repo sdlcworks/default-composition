@@ -6,7 +6,7 @@ organization and offering.
 | Variable | Value |
 | --- | --- |
 | `CUSTODIAN_PLATFORM_URL` | Platform HTTPS origin, with no path |
-| `CUSTODIAN_PLATFORM_BEARER` | Designated operator service project's secret |
+| `CUSTODIAN_PLATFORM_API_SECRET` | Designated operator service project's secret |
 | `CUSTODIAN_ORGANIZATION_ID` | Customer organization ID |
 | `CUSTODIAN_OFFERING_COMPONENT` | Machine offering component name |
 | `CUSTODIAN_ANCHOR_PROJECT` | Project name expected in the entitlement's resolved anchor |
@@ -19,7 +19,7 @@ organization and offering.
 
 The entitlement intent resolves the anchor but omits its project ID. The
 custodian checks the configured name against that anchor before using the
-configured ID. Composition designations are read with the operator bearer.
+configured ID. All platform intents use the operator project secret in the `X-Api-Secret` header.
 The public archives are fetched separately over HTTPS and verified against
 the designated SHA-256.
 

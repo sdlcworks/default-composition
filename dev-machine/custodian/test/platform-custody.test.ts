@@ -50,7 +50,7 @@ const input: OpenAndDispatchInput = {
 
 function portsFor(url: string) {
   return createPlatformPorts(platformConfig({
-    CUSTODIAN_PLATFORM_URL: url, CUSTODIAN_PLATFORM_BEARER: "operator-test",
+    CUSTODIAN_PLATFORM_URL: url, CUSTODIAN_PLATFORM_API_SECRET: "operator-test",
     CUSTODIAN_ORGANIZATION_ID: organizationId, CUSTODIAN_OFFERING_COMPONENT: "machine",
     CUSTODIAN_ANCHOR_PROJECT: "origin", CUSTODIAN_ANCHOR_PROJECT_ID: projectId,
     CUSTODIAN_COMPOSITION_PACKAGE: packageName, CUSTODIAN_WITNESS_HORIZON_SECONDS: "90",

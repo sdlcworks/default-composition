@@ -91,7 +91,7 @@ test("refuses an unseated anchor and an approved entry without allocation eviden
   await assert.rejects(reader.approvedAllocations(), { name: "PortRefusal", kind: "entitlement-allocation-incomplete" });
 });
 
-test("resolves a designation and verifies its TAR meaning without forwarding the operator bearer", async t => {
+test("resolves a designation and verifies its TAR meaning without forwarding the operator project secret", async t => {
   const directory = await mkdtemp(join(tmpdir(), "custodian-publication-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const certFile = join(directory, "cert.pem");
@@ -112,7 +112,7 @@ test("resolves a designation and verifies its TAR meaning without forwarding the
   ], { encoding: "buffer" });
   const seen: unknown[] = [];
   const publication = createServer({ cert, key: await readFile(keyFile) }, (request, response) => {
-    seen.push([request.method, request.url, request.headers.authorization]);
+    seen.push([request.method, request.url, request.headers.authorization, request.headers["x-api-secret"]]);
     response.end(archive);
   });
   t.after(async () => {
@@ -149,5 +149,5 @@ test("resolves a designation and verifies its TAR meaning without forwarding the
   assert.deepEqual(await source.current(), release);
   await assert.rejects(source.current(), { name: "PortRefusal", kind: "composition-unresolvable" });
   await assert.rejects(source.current(), (error: unknown) => error instanceof PortRefusal && error.kind === "undesignated");
-  assert.deepEqual(seen, [["GET", "/artifact.tar", undefined], ["GET", "/artifact.tar", undefined]]);
+  assert.deepEqual(seen, [["GET", "/artifact.tar", undefined, undefined], ["GET", "/artifact.tar", undefined, undefined]]);
 });

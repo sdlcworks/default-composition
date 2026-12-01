@@ -26,7 +26,8 @@ export async function fakePlatform(t: TestContext, exchanges: Exchange[]): Promi
       assert.ok(exchange, "unexpected request " + request.url);
       assert.equal(request.method, exchange.method);
       assert.equal(request.url, exchange.path);
-      assert.equal(request.headers.authorization, "Bearer operator-test");
+      assert.equal(request.headers["x-api-secret"], "operator-test");
+      assert.equal(request.headers.authorization, undefined);
       assert.equal(request.headers.accept, "application/json");
       assert.equal(request.headers["content-type"], exchange.body ? "application/json" : undefined);
       assert.deepEqual(await requestBody(request), exchange.body);
