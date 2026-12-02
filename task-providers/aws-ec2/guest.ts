@@ -38,9 +38,10 @@ const numberedKey = (sequence) => String(sequence).padStart(20, "0") + ".json";
 const commandFile = join(workspace, "command.json");
 const statusFile = join(workspace, "status.json");
 let report = { deliveryClaimed: null, entryStarted: null, entryExited: null, commandAcknowledgements: [] };
-const { Contents = [] } = JSON.parse(execFileSync(aws, [
+const listing = execFileSync(aws, [
   "s3api", "list-objects-v2", "--bucket", delivery.carriage.bucket, "--prefix", objectKey("status/"), "--output", "json",
-], { encoding: "utf8" }));
+], { encoding: "utf8" });
+const { Contents = [] } = listing.trim() ? JSON.parse(listing) : {};
 const statusKeys = Contents.map(({ Key }) => Key).sort();
 if (statusKeys.some((key, index) => key !== objectKey("status/" + numberedKey(index + 1))))
   throw new Error("task-status-sequence-conflict");
