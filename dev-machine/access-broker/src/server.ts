@@ -67,6 +67,16 @@ function targetFor(address: NonNullable<MachineRegistration["private"]>, path: s
   return { host, port: path === CALLBACK_RELAY_PATH ? relayPort : adePort };
 }
 
+const PREVIEW_HOST_PATTERN = /^([1-9][0-9]{3,4})-([a-z0-9][a-z0-9-]*)$/;
+
+function previewOf(label: string): { port: number; machineName: string } | undefined {
+  const match = PREVIEW_HOST_PATTERN.exec(label);
+  if (!match) return;
+  const port = Number(match[1]);
+  if (port < 1024 || port > 65535 || !MACHINE_NAME_PATTERN.test(match[2]!)) return;
+  return { port, machineName: match[2]! };
+}
+
 export function createPublicServer(
   config: BrokerConfig, machines: MachineRegistry, oauth: PlatformOAuth, now: () => number = Date.now,
 ): Server {
@@ -114,20 +124,22 @@ export function createPublicServer(
       return NOT_FOUND;
     }
 
-    const machineName = origin.hostname.endsWith(suffix) ? origin.hostname.slice(0, -suffix.length) : "";
-    if (!MACHINE_NAME_PATTERN.test(machineName)) return NOT_FOUND;
+    const label = origin.hostname.endsWith(suffix) ? origin.hostname.slice(0, -suffix.length) : "";
+    if (!MACHINE_NAME_PATTERN.test(label)) return NOT_FOUND;
+    const preview = machines.get(label) ? undefined : previewOf(label);
+    const machineName = preview ? preview.machineName : label;
     const registered = machines.get(machineName);
     if (!registered) return NOT_FOUND;
 
     if (destination.path === BROKER_HANDOFF_PATH) {
       const ticket = !upgrade && req.method === "GET" ? uniqueParam(destination.query, "ticket") : undefined;
-      const id = ticket ? handoffs.consume(ticket, machineName, now()) : undefined;
-      const session = sessions.get(id, machineName);
+      const id = ticket ? handoffs.consume(ticket, label, now()) : undefined;
+      const session = sessions.get(id, label);
       if (registered.standing === "retired" && !admitsPrincipal(registered, session?.principalId)) return NOT_FOUND;
       return session ? redirect("/", sessionCookie(session.id)) : EXPIRED;
     }
 
-    const session = sessions.get(sessionIdFromCookie(req.headers.cookie), machineName);
+    const session = sessions.get(sessionIdFromCookie(req.headers.cookie), label);
     if (registered.standing === "retired" && !admitsPrincipal(registered, session?.principalId)) {
       return NOT_FOUND;
     }
@@ -139,15 +151,20 @@ export function createPublicServer(
       return NOT_FOUND;
     }
     if (!admitted) {
-      return !upgrade && (req.method === "GET" || req.method === "HEAD") ? signIn(machineName, destination.raw) : UNAUTHORIZED;
+      return !upgrade && (req.method === "GET" || req.method === "HEAD") ? signIn(label, destination.raw) : UNAUTHORIZED;
     }
     if (!admitsPrincipal(registration, session.principalId)) return WRONG_MEMBER;
 
     const conveyance = redirect(config.consoleMachineUrl.replaceAll("{machineName}", machineName));
     if (registration.standing !== "running" || !registration.private) return conveyance;
+    if (preview && (preview.port === registration.private.adePort || preview.port === registration.private.relayPort)) {
+      return NOT_FOUND;
+    }
     return {
       session,
-      target: targetFor(registration.private, destination.path),
+      target: preview
+        ? { host: registration.private.host, port: preview.port }
+        : targetFor(registration.private, destination.path),
       forward: {
         host: origin.host, protocol: origin.protocol,
         isCredential: (value) => value === session.id || value === session.handoffTicket
