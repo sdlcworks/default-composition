@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { hasErrno } from "../channel/lane.ts";
 import type { SupervisorConfig } from "../config.ts";
 import { isRecord } from "../protocol.ts";
 
@@ -12,13 +14,19 @@ export const READINESS_TIMEOUT_SECONDS = 120;
 const HOST_PATH = "/usr/local/bin:/usr/bin:/bin";
 const exec = promisify(execFile);
 
-export type Runner<Output = string> = (file: string, args: string[], timeout?: number) => Promise<Output>;
+export type Runner<Output = string> = (file: string, args: string[], timeout?: number, input?: string) => Promise<Output>;
 export type DevboxUser = { name: string; home: string; uid: number };
 type ServiceDependencies = { run: Runner; fetch: typeof fetch };
 
-export const runExecutableBytes: Runner<Buffer> = async (file, args, timeout = 8000) => {
+export const runExecutableBytes: Runner<Buffer> = async (file, args, timeout = 8000, input) => {
   try {
-    const { stdout, stderr } = await exec(file, args, { env: { PATH: HOST_PATH }, encoding: "buffer", timeout, maxBuffer: 65536 });
+    const execution = exec(file, args, { env: { PATH: HOST_PATH }, encoding: "buffer", timeout, maxBuffer: 65536 });
+    const stdin = execution.child.stdin;
+    if (input !== undefined && stdin) {
+      stdin.on("error", () => {});
+      stdin.end(input);
+    }
+    const { stdout, stderr } = await execution;
     stderr.fill(0);
     return stdout;
   } catch (error) {
@@ -30,8 +38,8 @@ export const runExecutableBytes: Runner<Buffer> = async (file, args, timeout = 8
   }
 };
 
-export const runExecutable: Runner = async (file, args, timeout) => {
-  const stdout = await runExecutableBytes(file, args, timeout);
+export const runExecutable: Runner = async (file, args, timeout, input) => {
+  const stdout = await runExecutableBytes(file, args, timeout, input);
   try {
     return stdout.toString("utf8");
   } finally {
@@ -57,21 +65,22 @@ export function runAsUser<Output>(
   file: string,
   args: string[],
   timeout?: number,
+  input?: string,
 ): Promise<Output> {
   const runtime = "/run/user/" + user.uid;
   return run(config.binRunuser, [
     "-u", user.name, "--", "/usr/bin/env", "-i", "HOME=" + user.home, "USER=" + user.name,
     "LOGNAME=" + user.name, "XDG_RUNTIME_DIR=" + runtime, "PATH=" + join(user.home, ".local/bin") + ":" + HOST_PATH,
     file, ...args,
-  ], timeout);
+  ], timeout, input);
 }
 
 function versionsDir(user: DevboxUser): string {
   return join(user.home, ".t3/runtime/versions");
 }
 
-export function runT3<Output>(config: SupervisorConfig, user: DevboxUser, run: Runner<Output>, args: string[], timeout?: number): Promise<Output> {
-  return runAsUser(config, user, run, join(versionsDir(user), config.t3Version, "t3"), args, timeout);
+export function runT3<Output>(config: SupervisorConfig, user: DevboxUser, run: Runner<Output>, args: string[], timeout?: number, input?: string): Promise<Output> {
+  return runAsUser(config, user, run, join(versionsDir(user), config.t3Version, "t3"), args, timeout, input);
 }
 
 function runUserScript(config: SupervisorConfig, user: DevboxUser, run: Runner, script: string, args: string[], timeout?: number): Promise<string> {
@@ -191,6 +200,25 @@ export async function configureAndStart(config: SupervisorConfig, user: DevboxUs
     await delay(1000);
   }
   throw new Error("t3-readiness-timeout");
+}
+
+export async function seedFoundingThread(brief: string | undefined, stateDir: string, start: (brief: string) => Promise<void>): Promise<void> {
+  if (!brief?.trim()) return;
+  await mkdir(stateDir, { mode: 0o700, recursive: true });
+  try {
+    await writeFile(join(stateDir, "founding-thread-seeded"), "", { mode: 0o600, flag: "wx", flush: true });
+  } catch (error) {
+    if (hasErrno(error, "EEXIST")) return;
+    throw error;
+  }
+  await start(brief);
+}
+
+export async function startFoundingThread(config: SupervisorConfig, user: DevboxUser, run: Runner, brief: string): Promise<void> {
+  const project = join(user.home, ".t3/projects/founding-brief");
+  await runAsUser(config, user, run, "/usr/bin/install", ["-d", "-m", "0700", project]);
+  await runT3(config, user, run, ["project", "add", project], 30_000);
+  await runT3(config, user, run, ["thread", "start", project, "-"], 30_000, brief);
 }
 
 export async function stopService(config: SupervisorConfig, user: DevboxUser, run: Runner): Promise<void> {

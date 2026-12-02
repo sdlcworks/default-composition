@@ -1,8 +1,11 @@
 // sdlc:claim node:ade-resident-supervisor
 import assert from "node:assert/strict";
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { SupervisorConfig } from "./config.ts";
-import { configureAndStart, ensureInstalled, privateAddress, region, renderServiceEnv } from "./t3/service.ts";
+import { configureAndStart, ensureInstalled, privateAddress, region, renderServiceEnv, runExecutable, seedFoundingThread, startFoundingThread } from "./t3/service.ts";
 
 const config = {
   adePort: 7979, t3Version: "1.2.3", binLoginctl: "/fake/loginctl", binRunuser: "/fake/runuser",
@@ -44,6 +47,57 @@ test("pinned installation verifies the extracted executable version as the devbo
   assert(calls[0].includes(config.binTar));
   assert(calls[0].includes(config.binT3Archive));
   assert(calls[1].includes("/home/devbox/.t3/runtime/versions/1.2.3/t3"));
+});
+
+test("an absent or blank founding brief leaves supervisor state and T3 untouched", async t => {
+  const root = await mkdtemp(join(tmpdir(), "founding-brief-test-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const state = join(root, "state");
+  for (const brief of [undefined, "", "  \n"]) {
+    await seedFoundingThread(brief, state, async () => assert.fail("unexpected thread"));
+  }
+  assert.deepEqual(await readdir(root), []);
+});
+
+test("the founding brief claims the marker before starting T3 and seeds only once", async t => {
+  const root = await mkdtemp(join(tmpdir(), "founding-brief-test-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const brief = "# Founding brief\n\n- First step\n";
+  const prompts: string[] = [];
+  const start = async (prompt: string) => {
+    assert((await stat(join(root, "founding-thread-seeded"))).isFile());
+    prompts.push(prompt);
+  };
+  await Promise.all([seedFoundingThread(brief, root, start), seedFoundingThread(brief, root, start)]);
+  await seedFoundingThread("replacement brief", root, start);
+  assert.deepEqual(prompts, [brief]);
+});
+
+test("a failed launch leaves the founding marker claimed", async t => {
+  const root = await mkdtemp(join(tmpdir(), "founding-brief-test-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  await assert.rejects(seedFoundingThread("brief", root, async () => { throw new Error("launch failed"); }), /launch failed/);
+  await seedFoundingThread("brief", root, async () => assert.fail("unexpected retry"));
+});
+
+test("the supervisor creates the founding project and passes the opening prompt to the pinned T3 CLI on stdin", async () => {
+  const brief = "# Founding brief\n\n--literal-markdown\n";
+  const home = "/home/devbox";
+  const project = home + "/.t3/projects/founding-brief";
+  const t3 = home + "/.t3/runtime/versions/1.2.3/t3";
+  const prefix = ["-u", "devbox", "--", "/usr/bin/env", "-i", "HOME=" + home, "USER=devbox",
+    "LOGNAME=devbox", "XDG_RUNTIME_DIR=/run/user/1001", "PATH=" + home + "/.local/bin:/usr/local/bin:/usr/bin:/bin"];
+  const calls: Array<{ file: string; args: string[]; input: string | undefined }> = [];
+  await startFoundingThread(config, user, async (file, args, _timeout, input) => {
+    calls.push({ file, args, input });
+    return "";
+  }, brief);
+  assert.deepEqual(calls, [
+    { file: config.binRunuser, args: [...prefix, "/usr/bin/install", "-d", "-m", "0700", project], input: undefined },
+    { file: config.binRunuser, args: [...prefix, t3, "project", "add", project], input: undefined },
+    { file: config.binRunuser, args: [...prefix, t3, "thread", "start", project, "-"], input: brief },
+  ]);
+  assert.equal(await runExecutable("/usr/bin/cat", [], 8000, brief), brief);
 });
 
 test("IMDSv2 obtains a token for each metadata read and rejects non-IPv4 addresses", async () => {

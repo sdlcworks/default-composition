@@ -27,6 +27,7 @@ export type SupervisorConfig = {
   heartbeatSeconds: number;
   activityPollSeconds: number;
   devboxUser: string;
+  foundingBrief?: string;
   t3Version: string;
   binT3Archive: string;
   binAws: string;
@@ -47,7 +48,7 @@ export class ConfigError extends Error {
 
 const INPUT_FIELDS = new Set([
   "machine_key", "rest_horizon_seconds", "ade_port", "relay_port", "delivery_path",
-  "heartbeat_seconds", "activity_poll_seconds", "devbox_user", "PROVIDED_COGNITION_FACET",
+  "heartbeat_seconds", "activity_poll_seconds", "devbox_user", "founding_brief", "PROVIDED_COGNITION_FACET",
 ]);
 
 function absolute(value: unknown, field: string): string {
@@ -86,6 +87,10 @@ export function loadConfig(env: Record<string, string | undefined>, readFile: (p
   if (typeof devboxUser !== "string" || !/^[a-z_][a-z0-9_-]{0,31}$/.test(devboxUser)) {
     throw new ConfigError("config-invalid:devbox_user");
   }
+  const foundingBrief = value("founding_brief");
+  if (foundingBrief !== undefined && typeof foundingBrief !== "string") {
+    throw new ConfigError("config-invalid:founding_brief");
+  }
   const t3Version = env.SUPERVISOR_T3_VERSION;
   if (!t3Version || !/^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$/.test(t3Version)) {
     throw new ConfigError("config-invalid:SUPERVISOR_T3_VERSION");
@@ -103,6 +108,7 @@ export function loadConfig(env: Record<string, string | undefined>, readFile: (p
     heartbeatSeconds: numeric("heartbeat_seconds", DEFAULT_HEARTBEAT_SECONDS),
     activityPollSeconds: numeric("activity_poll_seconds", DEFAULT_ACTIVITY_POLL_SECONDS),
     devboxUser,
+    ...(foundingBrief === undefined ? {} : { foundingBrief }),
     t3Version,
     binT3Archive: absolute(env.SUPERVISOR_BIN_T3_ARCHIVE, "SUPERVISOR_BIN_T3_ARCHIVE"),
     binAws: absolute(env.SUPERVISOR_BIN_AWS, "SUPERVISOR_BIN_AWS"),

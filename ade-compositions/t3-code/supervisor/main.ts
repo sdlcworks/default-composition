@@ -20,7 +20,7 @@ import { startCallbackRelay } from "./relay/callback.ts";
 import { readOrchestration } from "./t3/orchestration.ts";
 import {
   configureAndStart, ensureInstalled, findUser, privateAddress, region, runAsUser,
-  runExecutable, runExecutableBytes, runT3, stopService,
+  runExecutable, runExecutableBytes, runT3, seedFoundingThread, startFoundingThread, stopService,
 } from "./t3/service.ts";
 import { TestimonyState } from "./testimony.ts";
 
@@ -235,7 +235,11 @@ async function main(): Promise<void> {
         seeder: new UndiscoveredSeeder(), codeHost, consumption: new UnavailableConsumption(),
         install: () => ensureInstalled(config, user, { run: runExecutable }),
         address: () => privateAddress(fetch),
-        serve: host => configureAndStart(config, user, host, { run: runExecutable, fetch }),
+        async serve(host) {
+          await configureAndStart(config, user, host, { run: runExecutable, fetch });
+          await seedFoundingThread(config.foundingBrief, STATE_DIR, brief => startFoundingThread(config, user, runExecutable, brief))
+            .catch(() => report("founding-thread-seed-unavailable"));
+        },
         stopService: () => stopService(config, user, runExecutable).finally(() => codeHost.clear()),
         async startRelay(host) {
           const server = await startCallbackRelay({

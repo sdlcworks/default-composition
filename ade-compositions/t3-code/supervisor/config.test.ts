@@ -29,6 +29,14 @@ test("configuration reads ordinary task inputs and applies the composition defau
   assert.equal(config.activityPollSeconds, 15);
   assert.equal(config.deliveryPath, "/var/lib/sdlc-task/delivery.json");
   assert.equal(config.devboxUser, "devbox");
+  assert.equal(Object.hasOwn(config, "foundingBrief"), false);
+});
+
+test("configuration preserves a founding brief as ordinary Markdown", () => {
+  const brief = "# Founding brief\n\n- First step\n";
+  const config = loadConfig(env, () => JSON.stringify({ ...input, founding_brief: brief }));
+  assert.equal(config.foundingBrief, brief);
+  assert.throws(() => loadConfig(env, () => JSON.stringify({ ...input, founding_brief: {} })), /config-invalid:founding_brief/);
 });
 
 test("configuration refuses invalid fields and cleartext facets before reaching the channel", () => {
