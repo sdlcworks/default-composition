@@ -1,3 +1,4 @@
+import { defineProvider } from "@sdlcworks/providers";
 import { mock } from "bun:test";
 
 // Bun lacks the V8 closure-serialization intrinsics the real @pulumi/pulumi
@@ -119,6 +120,7 @@ mock.module("@sdlcworks/components", () => {
   }
 
   return {
+    defineProvider,
     InfraComponent,
     connectionHandler: (entry: unknown) => entry,
   };

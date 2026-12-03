@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../..",
+    "allowImportingTsExtensions": true
+  },
+  "include": [
+    "../../providers/gitlab/index.ts",
+    "../../organization-integrations/gitlab-group/index.ts",
+    "./provider.test.ts",
+    "./integration.test.ts"
+  ]
+}

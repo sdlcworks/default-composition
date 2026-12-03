@@ -1,3 +1,4 @@
+import { defineProvider } from "@sdlcworks/providers";
 import { mock } from "bun:test";
 
 mock.module("@pulumi/aws", () => ({}));
@@ -25,6 +26,7 @@ mock.module("@sdlcworks/components", () => {
   }
 
   return {
+    defineProvider,
     CloudProvider: { aws: "aws" },
     DeploymentArtifactType: { oci_spec_image: "oci_spec_image" },
     InfraComponent,

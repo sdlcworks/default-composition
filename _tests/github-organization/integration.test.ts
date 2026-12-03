@@ -1,31 +1,51 @@
-import { beforeAll, describe, expect, test } from "bun:test";
-import * as pulumi from "@pulumi/pulumi";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  captured,
+  loadGithubOrganization,
+  loadGithubProvider,
+  namingTag,
+  resetCaptured,
+  resolveOutput,
+} from "./load-github-organization";
 
-type RegisteredResource = {
-  type: string;
-  name: string;
-  inputs: Record<string, unknown>;
+const providerWorld = {
+  GH_TOKEN: "secret-token",
+  GITHUB_BASE_URL: "https://github.example.com/api/v3/",
+  GITHUB_TOKEN_SCOPES: ["repo", "admin:org"],
 };
 
-const resources: RegisteredResource[] = [];
+const originalFetch = globalThis.fetch;
+let reportingRequests: string[];
 
-beforeAll(() => {
-  pulumi.runtime.setMocks({
-    newResource: (args) => {
-      if (args.type !== "pulumi:pulumi:Stack") {
-        resources.push({ type: args.type, name: args.name, inputs: args.inputs });
-      }
-      return { id: `${args.name}-external-id`, state: args.inputs };
-    },
-    call: (args) => args.inputs,
-  });
+beforeEach(() => {
+  resetCaptured();
+  reportingRequests = [];
+  globalThis.fetch = (async (input: URL) => {
+    reportingRequests.push(input.pathname);
+    if (input.pathname.includes("/memberships/")) {
+      const login = input.pathname.split("/").pop();
+      return Response.json({
+        organization: { login: "systemsway" },
+        user: { login },
+        state: "active",
+        role: login === "octocat" ? "admin" : "member",
+      });
+    }
+    if (input.pathname.endsWith("/invitations")) return Response.json([]);
+    if (input.pathname.includes("/docs/")) {
+      return Response.json({ permission: "read", role_name: "read" });
+    }
+    return Response.json({ permission: "write", role_name: "maintain" });
+  }) as typeof fetch;
 });
 
-const modulePromise = import("../../organization-integrations/github-organization/index.ts");
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+});
 
 describe("github organization integration", () => {
   test("declares the closed entity schemas", async () => {
-    const integration = (await modulePromise).default;
+    const integration = (await loadGithubOrganization()).default;
     expect(integration.opts.configurationSchema.parse({
       organizationLogin: "systemsway",
       billingEmail: "billing@example.com",
@@ -37,89 +57,268 @@ describe("github organization integration", () => {
     });
     expect(integration.opts.memberAllocationSchema.parse({
       username: "octocat",
-    })).toEqual({ username: "octocat", role: "member" });
+    })).toEqual({ username: "octocat", role: "member", repositories: [] });
+    for (const permission of ["pull", "triage", "push", "maintain", "admin"] as const) {
+      expect(integration.opts.memberAllocationSchema.parse({
+        username: "octocat",
+        repositories: [{ name: `repo-${permission}`, permission }],
+      }).repositories?.[0]).toEqual({ name: `repo-${permission}`, permission });
+    }
     expect(() => integration.opts.memberAllocationSchema.parse({
       username: "octocat",
       role: "outside-collaborator",
     })).toThrow();
+    expect(() => integration.opts.memberAllocationSchema.parse({
+      username: "octocat",
+      repositories: [{ name: "docs", permission: "write" }],
+    })).toThrow();
+    expect(() => integration.opts.memberAllocationSchema.parse({
+      username: "octocat",
+      repositories: [
+        { name: "docs", permission: "pull" },
+        { name: "docs", permission: "push" },
+      ],
+    })).toThrow();
+  });
+
+  test("projects the existing member allocation without requiring repositories", async () => {
+    const integration = (await loadGithubOrganization()).default;
+    const schema = integration.getPortableSchemas().schemas.member_allocation;
+    expect(schema.required).toEqual(["username", "role"]);
+    expect(schema.properties).toMatchObject({
+      repositories: {
+        type: "array",
+        default: [],
+        items: { required: ["name", "permission"] },
+      },
+    });
   });
 
   test("binds the root declaration and exact capability demand", async () => {
-    const integration = (await modulePromise).default;
-    const declaration = (await import("../../providers/github/index.ts")).default;
+    const integration = (await loadGithubOrganization()).default;
+    const declaration = (await loadGithubProvider()).default;
     expect(Object.keys(integration.realizations)).toEqual(["github"]);
     expect(integration.realizations.github?.declaration).toBe(declaration);
     expect(integration.realizations.github?.demandedCapabilities).toEqual([
       "organization-membership-invitations",
       "organization-settings",
+      "repository-collaborator-administration",
     ]);
   });
 
+  test("resolves distinct organization IDs through one authenticated actor", async () => {
+    const integration = (await loadGithubOrganization()).default;
+    const declaration = (await loadGithubProvider()).default;
+    const requests: string[] = [];
+    globalThis.fetch = (async (url: URL, init: RequestInit) => {
+      requests.push(url.href);
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer secret-token");
+      expect(init.redirect).toBe("error");
+      switch (url.pathname) {
+        case "/api/v3/user": return Response.json({ id: 123 });
+        case "/api/v3/orgs/first-org": return Response.json({ login: "First-Org", id: 456 });
+        case "/api/v3/orgs/second-org": return Response.json({ login: "second-org", id: 789 });
+        default: throw new Error("unexpected request");
+      }
+    }) as typeof fetch;
+
+    const initialized = await declaration.initialize({
+      GH_TOKEN: "secret-token",
+      GITHUB_BASE_URL: "https://GITHUB.example.com:443/",
+    }, { client: null });
+    if (initialized.outcome !== "initialized") throw new Error("initialization failed");
+    const service = "https://github.example.com/api/v3/";
+    expect(initialized.bindingAuthority).toEqual({ service, subjectKind: "user", subjectId: "123" });
+    const resolve = integration.realizations.github!.resolveWorldCoordinate!;
+    for (const [organizationLogin, id] of [["first-org", "456"], ["second-org", "789"]]) {
+      await expect(resolve({
+        configuration: { organizationLogin, billingEmail: "billing@example.com", displayName: "Test" },
+        provider: initialized.world,
+      })).resolves.toEqual({ service, container_kind: "organization", container_id: id });
+    }
+    expect(requests).toEqual(["user", "orgs/first-org", "orgs/second-org"].map(path => service + path));
+  });
+
+  test.each([
+    [Response.json({ login: "other-org", id: 456 }), "target-refused"],
+    [Response.json({ login: "systemsway", id: "456" }), "target-unavailable"],
+    [new Response("secret-token"), "target-unavailable"],
+    [new Response("secret-token", { status: 404 }), "target-refused"],
+    [new Response("secret-token", { status: 429 }), "target-unavailable"],
+    [new Response("secret-token", { status: 503 }), "target-unavailable"],
+    [new Error("secret-token"), "target-unavailable"],
+  ] as const)("returns a fixed refusal for unusable organization evidence %#", async (evidence, refusal) => {
+    const integration = (await loadGithubOrganization()).default;
+    const transport: typeof fetch = Object.assign(
+      async (): Promise<Response> => {
+        if (evidence instanceof Error) throw evidence;
+        return evidence;
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    globalThis.fetch = transport;
+    await expect(integration.realizations.github!.resolveWorldCoordinate!({
+      configuration: {
+        organizationLogin: "systemsway",
+        billingEmail: "billing@example.com",
+        displayName: "Test",
+      },
+      provider: providerWorld,
+    })).resolves.toEqual({ refusal });
+  });
+
+  test("refuses an invalid organization login before sending credentials", async () => {
+    const integration = (await loadGithubOrganization()).default;
+    await expect(integration.realizations.github!.resolveWorldCoordinate!({
+      configuration: {
+        organizationLogin: "../secret-token",
+        billingEmail: "billing@example.com",
+        displayName: "Test",
+      },
+      provider: providerWorld,
+    })).resolves.toEqual({ refusal: "target-refused" });
+    expect(reportingRequests).toEqual([]);
+  });
+
   test("provisions organization settings and records external organization identity", async () => {
-    resources.length = 0;
-    const integration = (await modulePromise).default;
+    const integration = (await loadGithubOrganization()).default;
     const realization = integration.realizations.github!;
     const state: Record<string, unknown> = {};
-    const outputs = await pulumi.runtime.runInPulumiStack(async () => realization.provision({
+    const outputs = await realization.provision({
       organizationId: "platform-org",
       integrationName: "source-control",
-      $: ((first: TemplateStringsArray | string, ...values: unknown[]) =>
-        typeof first === "string" ? first : String.raw({ raw: first }, ...values)) as never,
+      $: namingTag,
       configuration: {
         organizationLogin: "systemsway",
         billingEmail: "billing@example.com",
         displayName: "Systemsway",
       },
       state,
-      provider: { GH_TOKEN: "secret-token" },
-    }));
-    expect(resources.map(({ type }) => type)).toEqual([
-      "pulumi:providers:github",
-      "github:index/organizationSettings:OrganizationSettings",
-    ]);
-    expect(resources[1]?.inputs).toMatchObject({
+      provider: providerWorld,
+    } as never);
+
+    expect(captured.githubProviders).toHaveLength(1);
+    expect(resolveOutput(captured.githubProviders[0]?.args)).toMatchObject({
+      owner: "systemsway",
+      baseUrl: "https://github.example.com/api/v3/",
+    });
+    expect(captured.githubOrganizationSettings).toHaveLength(1);
+    expect(captured.githubOrganizationSettings[0]?.args).toEqual({
       billingEmail: "billing@example.com",
       name: "Systemsway",
     });
-    await expect((pulumi.all(outputs as unknown as Record<string, pulumi.Output<unknown>>) as unknown as { promise(): Promise<unknown> }).promise()).resolves.toEqual({
+    expect(resolveOutput(outputs)).toEqual({
       externalOrganizationLogin: "systemsway",
       externalOrganizationId: expect.any(String),
       externalPrincipalLogin: null,
       externalMembershipId: null,
     });
-    expect(state).toEqual({
-      organizationLogin: expect.any(pulumi.Output as unknown as new (...args: unknown[]) => unknown),
-      organizationSettingsId: expect.any(pulumi.Output as unknown as new (...args: unknown[]) => unknown),
+    expect(resolveOutput(state)).toEqual({
+      organizationLogin: "systemsway",
+      organizationSettingsId: expect.any(String),
     });
   });
 
-  test("allocates a member as the invitation-backed desired-state resource", async () => {
-    resources.length = 0;
-    const integration = (await modulePromise).default;
+  test("allocates membership and one repository standing per declared grant", async () => {
+    const integration = (await loadGithubOrganization()).default;
     const realization = integration.realizations.github!;
-    const outputs = await pulumi.runtime.runInPulumiStack(async () => realization.allocateMember({
+    const outputs = await realization.allocateMember({
       organizationId: "platform-org",
       integrationName: "source-control",
       memberId: "principal-123",
-      $: ((first: TemplateStringsArray | string, ...values: unknown[]) =>
-        typeof first === "string" ? first : String.raw({ raw: first }, ...values)) as never,
-      allocation: { username: "octocat", role: "admin" },
+      $: namingTag,
+      allocation: {
+        username: "octocat",
+        role: "admin",
+        repositories: [
+          { name: "docs", permission: "pull" },
+          { name: "platform", permission: "maintain" },
+        ],
+      },
       state: {
         organizationLogin: "systemsway",
         organizationSettingsId: "settings-123",
       },
-      provider: { GH_TOKEN: "secret-token" },
-    }));
-    expect(resources.map(({ type }) => type)).toEqual([
-      "pulumi:providers:github",
-      "github:index/membership:Membership",
-    ]);
-    expect(resources[1]?.inputs).toMatchObject({ username: "octocat", role: "admin" });
-    await expect((pulumi.all(outputs as unknown as Record<string, pulumi.Output<unknown>>) as unknown as { promise(): Promise<unknown> }).promise()).resolves.toEqual({
+      provider: providerWorld,
+    } as never);
+
+    expect(captured.githubProviders).toHaveLength(1);
+    expect(captured.githubMemberships).toHaveLength(1);
+    expect(captured.githubMemberships[0]?.args).toEqual({
+      username: "octocat",
+      role: "admin",
+    });
+    expect(captured.githubRepositoryCollaborators.map(({ name, args }) => ({ name, args })))
+      .toEqual([
+        {
+          name: "repository-docs",
+          args: { repository: "docs", username: "octocat", permission: "pull" },
+        },
+        {
+          name: "repository-platform",
+          args: {
+            repository: "platform",
+            username: "octocat",
+            permission: "maintain",
+          },
+        },
+      ]);
+    for (const collaborator of captured.githubRepositoryCollaborators) {
+      expect(collaborator.opts?.provider).toBeDefined();
+      expect(collaborator.opts?.dependsOn).toBeDefined();
+    }
+    const resolved = Object.fromEntries(await Promise.all(
+      Object.entries(outputs as Record<string, { promise(): Promise<unknown> }>).map(
+        async ([key, value]) => [key, await value.promise()],
+      ),
+    ));
+    expect(integration.opts.outputSchema.parse(resolved)).toEqual({
       externalOrganizationLogin: "systemsway",
       externalOrganizationId: "settings-123",
       externalPrincipalLogin: "octocat",
-      externalMembershipId: expect.any(String),
+      externalMembershipId: "member-external-id",
+      organizationMembership: { requestedRole: "admin", observed: { kind: "active", role: "admin" } },
+      repositoryStandings: [
+        {
+          repository: "docs",
+          grantResourceId: "repository-docs-external-id",
+          requestedPermission: "pull",
+          invitation: { kind: "no-open-invitation" },
+          access: { kind: "effective", roleName: "read", basePermission: "read" },
+        },
+        {
+          repository: "platform",
+          grantResourceId: "repository-platform-external-id",
+          requestedPermission: "maintain",
+          invitation: { kind: "no-open-invitation" },
+          access: { kind: "effective", roleName: "maintain", basePermission: "write" },
+        },
+      ],
+      convergenceStanding: "converged",
+      convergenceReason: "github-standing-matches",
     });
+    expect(reportingRequests).toHaveLength(5);
+  });
+
+  test("allocates no repository standing when repositories default to empty", async () => {
+    const integration = (await loadGithubOrganization()).default;
+    const realization = integration.realizations.github!;
+    const allocation = integration.opts.memberAllocationSchema.parse({ username: "hubot" });
+    const outputs = await realization.allocateMember({
+      organizationId: "platform-org",
+      integrationName: "source-control",
+      memberId: "principal-456",
+      $: namingTag,
+      allocation,
+      state: {
+        organizationLogin: "systemsway",
+        organizationSettingsId: "settings-123",
+      },
+      provider: providerWorld,
+    } as never);
+    expect(captured.githubMemberships).toHaveLength(1);
+    expect(captured.githubRepositoryCollaborators).toHaveLength(0);
+    expect(await outputs?.repositoryStandings?.promise()).toEqual([]);
+    expect(reportingRequests).toEqual(["/api/v3/orgs/systemsway/memberships/hubot"]);
   });
 });

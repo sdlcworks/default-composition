@@ -1,3 +1,4 @@
+import { defineProvider } from "@sdlcworks/providers";
 import { mock } from "bun:test";
 
 export type Captured = { kind: string; name: string; args: Record<string, any>; opts?: Record<string, any> };
@@ -43,6 +44,7 @@ let definition: any;
 let implementation: any;
 
 mock.module("@sdlcworks/components", () => ({
+  defineProvider,
   InfraComponent: class {
     constructor(value: unknown) {
       definition = value;

@@ -1,3 +1,4 @@
+import { defineProvider } from "@sdlcworks/providers";
 import { expect, mock, test } from "bun:test";
 
 mock.module("@pulumi/hcloud", () => ({}));
@@ -6,6 +7,7 @@ mock.module("@pulumi/aws", () => ({}));
 mock.module("@pulumi/pulumi", () => ({}));
 mock.module("../../_internal/interfaces", () => ({ PublicCI: {} }));
 mock.module("@sdlcworks/components", () => ({
+  defineProvider,
   InfraComponent: class {
     implement() {}
   },

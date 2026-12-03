@@ -1,3 +1,4 @@
+import { defineProvider } from "@sdlcworks/providers";
 import { mock } from "bun:test";
 
 // Bun lacks the V8 closure-serialization intrinsics the real @pulumi/pulumi
@@ -110,6 +111,7 @@ mock.module("@sdlcworks/components", () => {
   }
 
   return {
+    defineProvider,
     DeploymentArtifactType: {
       oci_spec_image: "oci_spec_image",
       file: "file",
