@@ -28,7 +28,6 @@
         "@pulumi/tailscale": "0.30.0",
         "@pulumi/tls": "^5.3.0",
         "@sdlcworks/components": "https://github.com/sdlcworks/public-releases/releases/download/grammar-org-integration-1/sdlcworks-components-0.0.86-org-integration.1.tgz",
-        "@sdlcworks/providers": "https://github.com/sdlcworks/public-releases/releases/download/grammar-org-integration-1/sdlcworks-providers-0.0.3-org-integration.1.tgz",
         "@smithy/node-http-handler": "4.9.13",
         "js-yaml": "^4.1.1",
         "zod": "4.1.13",

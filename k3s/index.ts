@@ -37,6 +37,13 @@ import {
   ruleNeedsTraefikRoute,
   traefikRouteMatch,
 } from "./ingress-vocabulary";
+import {
+  DeploymentVolumeSchema,
+  VolumeMountSchema,
+  VolumeSchema,
+  buildVolumeMounts,
+  buildVolumes,
+} from "./workload-volumes";
 
 // ---- Zod Enums for Config Options ----
 
@@ -189,37 +196,6 @@ const TcpProbeSchema = z.object({
 const ProbeSchema = z.discriminatedUnion("type", [
   HttpProbeSchema,
   TcpProbeSchema,
-]);
-
-// Volume mount — references a ConfigMap or Secret by name.
-const VolumeMountSchema = z.object({
-  name: z.string().describe("Volume name (must match a volume defined below)"),
-  mountPath: z.string(),
-  readOnly: z.boolean().default(false),
-});
-
-const ConfigMapVolumeSchema = z.object({
-  type: z.literal("configMap"),
-  name: z.string().describe("Volume name"),
-  configMapName: z.string(),
-});
-
-const SecretVolumeSchema = z.object({
-  type: z.literal("secret"),
-  name: z.string().describe("Volume name"),
-  secretName: z.string(),
-});
-
-const EmptyDirVolumeSchema = z.object({
-  type: z.literal("emptyDir"),
-  name: z.string().describe("Volume name"),
-  medium: z.enum(["", "Memory"]).default(""),
-});
-
-const VolumeSchema = z.discriminatedUnion("type", [
-  ConfigMapVolumeSchema,
-  SecretVolumeSchema,
-  EmptyDirVolumeSchema,
 ]);
 
 // Kubernetes toleration for node affinity / taints.
@@ -425,6 +401,7 @@ function buildContainerSecurityContext(confinement?: ConfinementConfig) {
 const DeploymentConfigSchema = z.object({
   workloadType: z.literal("deployment"),
   ...CommonWorkloadFields,
+  volumes: z.array(DeploymentVolumeSchema).default([]),
 
   replicas: z.number().int().min(0).default(1),
   strategy: DeploymentStrategy.default("RollingUpdate"),
@@ -4718,20 +4695,6 @@ function buildResources(
   };
 }
 
-function buildVolumes(
-  volumes: z.infer<typeof VolumeSchema>[],
-): k8s.types.input.core.v1.Volume[] {
-  return volumes.map((v) => {
-    if (v.type === "configMap") {
-      return { name: v.name, configMap: { name: v.configMapName } };
-    }
-    if (v.type === "secret") {
-      return { name: v.name, secret: { secretName: v.secretName } };
-    }
-    return { name: v.name, emptyDir: { medium: v.medium || undefined } };
-  });
-}
-
 function buildTolerations(
   tolerations: z.infer<typeof TolerationSchema>[],
 ): k8s.types.input.core.v1.Toleration[] {
@@ -4857,7 +4820,7 @@ function buildDeployment({
                 command: config.command,
                 args: config.args,
                 resources: buildResources(effectiveLimits, effectiveRequests),
-                volumeMounts: config.volumeMounts,
+                volumeMounts: buildVolumeMounts(config.volumes, config.volumeMounts),
                 securityContext: buildContainerSecurityContext(
                   config.confinement,
                 ),

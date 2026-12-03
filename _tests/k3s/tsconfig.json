@@ -4,7 +4,9 @@
     "../../k3s/aws.ts",
     "../../k3s/aws-secret.ts",
     "../../k3s/ingress-vocabulary.ts",
+    "../../k3s/workload-volumes.ts",
     "./aws-ec2-intent.test.ts",
-    "./ingress-envelope-vocabulary.test.ts"
+    "./ingress-envelope-vocabulary.test.ts",
+    "./workload-volumes.test.ts"
   ]
 }
