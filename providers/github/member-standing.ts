@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { GitHubWorld } from "./index.ts";
+import { isObservationWorld, type GitHubObservationWorld, type GitHubWorld } from "./index.ts";
 
 const unavailableSchema = z.object({ kind: z.literal("unavailable"), reason: z.string() });
 const membershipRole = z.enum(["member", "admin"]);
@@ -48,7 +48,7 @@ function segment(value: string) {
   return encodeURIComponent(value);
 }
 
-function reader(world: GitHubWorld) {
+function reader(world: GitHubWorld | GitHubObservationWorld) {
   const deadline = performance.now() + 20_000;
   return async (path: string) => {
     const remaining = deadline - performance.now();
@@ -57,7 +57,7 @@ function reader(world: GitHubWorld) {
     const signal = AbortSignal.timeout(Math.floor(Math.min(remaining, 5_000)));
     try {
       const url = new URL(path, world.GITHUB_BASE_URL);
-      const response = await fetch(url, {
+      const response = await (isObservationWorld(world) ? world.observation.get(path, signal) : fetch(url, {
         redirect: "error",
         signal,
         headers: {
@@ -66,7 +66,7 @@ function reader(world: GitHubWorld) {
           "user-agent": "sdlcworks",
           "x-github-api-version": "2022-11-28",
         },
-      });
+      }));
       if (response.status !== 200) {
         void response.body?.cancel().catch(() => {});
         switch (response.status) {
@@ -280,5 +280,109 @@ export async function readMemberEvidence(
     repositoryStandings,
     convergenceStanding: convergenceReason ? "pending" as const : "converged" as const,
     convergenceReason: convergenceReason ?? "github-standing-matches",
+  };
+}
+
+const safeId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const observedIdentity = z.object({ id: safeId, login: z.string() });
+const observedMember = z.object({
+  organization: observedIdentity, user: observedIdentity,
+  state: z.enum(["active", "pending"]), role: membershipRole,
+});
+const observedRepository = z.object({ id: safeId, name: z.string(), owner: observedIdentity });
+const observedPermission = z.object({
+  user: observedIdentity, permission: z.enum(["none", "pull", "read", "push", "write", "admin"]),
+  role_name: z.enum(["none", "pull", "read", "push", "write", "triage", "maintain", "admin"]),
+});
+const decimalId = z.string().regex(/^[1-9][0-9]*$/);
+const mode = z.literal("nonexclusive-floor");
+export const observationEvidenceSchema = z.strictObject({
+  organization: z.strictObject({ id: decimalId, login: z.string(), settings: z.literal("observed-only") }),
+  subject: z.strictObject({ id: decimalId, login: z.string() }).optional(),
+  membership: z.strictObject({
+    mode, requestedRole: z.literal("admin"), observed: membershipObservation, satisfied: z.boolean(),
+  }).optional(),
+  repositories: z.array(z.strictObject({
+    mode, name: z.string(), id: decimalId.optional(), requestedPermission: z.literal("pull"),
+    effective: accessObservation,
+    direct: z.strictObject({ presence: z.literal("unknown"), grade: z.literal("unknown") }),
+    inherited: z.enum(["organization-admin", "unknown"]),
+    satisfied: z.boolean(),
+  })).optional(),
+});
+
+type Coordinate = { id: string; login: string };
+function matchesIdentity(observed: z.infer<typeof observedIdentity>, expected: Coordinate) {
+  return String(observed.id) === expected.id && sameLogin(observed.login, expected.login);
+}
+
+export async function observeOrganization(world: GitHubObservationWorld) {
+  const { target } = world.observation.scope;
+  const result = await reader(world)(`orgs/${segment(target.login)}`);
+  if (result.kind !== "received") throw new Error(result.reason);
+  const identity = observedIdentity.extend({ type: z.literal("Organization") }).safeParse(result.data);
+  if (!identity.success || !matchesIdentity(identity.data, target)) throw new Error("github-observation-target-mismatch");
+  return { id: String(identity.data.id), login: identity.data.login, settings: "observed-only" as const };
+}
+
+export async function observeMember(world: GitHubObservationWorld) {
+  const { target, subject, repositories } = world.observation.scope;
+  const read = reader(world);
+  const org = segment(target.login);
+  const user = segment(subject.login);
+  const principal = await read(`users/${user}`);
+  const identity = observedIdentity.safeParse(principal.kind === "received" ? principal.data : undefined);
+  const verifiedSubject = identity.success && matchesIdentity(identity.data, subject) ? subject : undefined;
+  let membership: Membership = unavailable(principal.kind === "received" ? "github-observation-subject-mismatch" : principal.reason);
+  if (verifiedSubject) {
+    const result = await read(`orgs/${org}/memberships/${user}`);
+    const decoded = observedMember.safeParse(result.kind === "received" ? result.data : undefined);
+    if (decoded.success && matchesIdentity(decoded.data.organization, target) && matchesIdentity(decoded.data.user, subject)) {
+      membership = decoded.data.state === "active"
+        ? { kind: "active", role: decoded.data.role } : { kind: "pending" };
+    } else {
+      membership = unavailable(result.kind === "received" ? "github-observation-membership-mismatch" : result.reason);
+    }
+  }
+  const owner = membership.kind === "active" && membership.role === "admin";
+  const standings = await Promise.all(repositories.map(async repo => {
+    const path = `repos/${org}/${segment(repo.name)}`;
+    let id: string | undefined;
+    let effective: Access = unavailable("github-observation-subject-unverified");
+    if (verifiedSubject) {
+      const metadata = await read(path);
+      const decoded = observedRepository.safeParse(metadata.kind === "received" ? metadata.data : undefined);
+      if (decoded.success && String(decoded.data.id) === repo.id && decoded.data.name === repo.name &&
+          matchesIdentity(decoded.data.owner, target)) {
+        id = repo.id;
+        const result = await read(`${path}/collaborators/${user}/permission`);
+        const permission = observedPermission.safeParse(result.kind === "received" ? result.data : undefined);
+        effective = unavailable(result.kind === "received" ? "github-observation-permission-mismatch" : result.reason);
+        if (permission.success && matchesIdentity(permission.data.user, subject)) {
+          const { permission: raw, role_name: roleName } = permission.data;
+          const base = raw === "pull" ? "read" : raw === "push" ? "write" : raw;
+          const grade = requestedGrade(roleName);
+          if (base === "none" && roleName === "none") effective = { kind: "none" };
+          else if (base !== "none" && (
+            (base === "read" && (grade === "pull" || grade === "triage")) ||
+            (base === "write" && (grade === "push" || grade === "maintain")) ||
+            (base === "admin" && grade === "admin")
+          )) effective = { kind: "effective", roleName, basePermission: base };
+        }
+      } else {
+        effective = unavailable(metadata.kind === "received" ? "github-observation-repository-mismatch" : metadata.reason);
+      }
+    }
+    return {
+      mode: "nonexclusive-floor" as const, name: repo.name, ...(id ? { id } : {}), requestedPermission: "pull" as const,
+      effective, direct: { presence: "unknown" as const, grade: "unknown" as const },
+      inherited: id && owner ? "organization-admin" as const : "unknown" as const,
+      satisfied: effective.kind === "effective",
+    };
+  }));
+  return {
+    ...(verifiedSubject ? { subject: verifiedSubject } : {}),
+    membership: { mode: "nonexclusive-floor" as const, requestedRole: "admin" as const, observed: membership, satisfied: owner },
+    repositories: standings,
   };
 }

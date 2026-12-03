@@ -75,6 +75,7 @@ describe("github provider declaration", () => {
         GITHUB_BASE_URL: "https://api.github.com/",
         GITHUB_TOKEN_SCOPES: ["repo", "admin:org"],
         EXTRA: "carried",
+        openOrganizationObservation: expect.any(Function),
       },
     });
     await expect(declaration.initialize({
@@ -106,6 +107,28 @@ describe("github provider declaration", () => {
         .resolves.toEqual({ outcome: "refused", reason: "github-user-identity-invalid" });
     },
   );
+
+  test("opens only the admitted GET coordinates and revokes the context on close", async () => {
+    const declaration = await loadProvider(Response.json({ id: 123 }, { headers: { "x-oauth-scopes": "repo, admin:org" } }));
+    const initialized = await declaration.initialize({ GH_TOKEN: "secret-token" }, initializationContext);
+    if (initialized.outcome !== "initialized") throw new Error("initialization failed");
+    const scope = {
+      organizationId: "org", integrationName: "github", memberId: "member", actorId: "123",
+      target: { id: "456", login: "systemsway" }, subject: { id: "789", login: "octocat" },
+      repositories: [{ id: "111", name: "main" }, { id: "222", name: "infra-components" }],
+    } as const;
+    const request = { ...scope, repositories: [...scope.repositories] };
+    const open = initialized.world.openOrganizationObservation!;
+    await expect(open({ ...request, actorId: "124" })).rejects.toThrow("github-observation-authority-mismatch");
+    const { observation, ...visible } = await open(request);
+    expect(visible).toEqual({ GITHUB_BASE_URL: "https://api.github.com/" });
+    const signal = new AbortController().signal;
+    expect(() => observation.get("repos/systemsway/other", signal)).toThrow("github-observation-read-refused");
+    await observation.get("orgs/systemsway", signal);
+    observation.close();
+    expect(() => observation.get("orgs/systemsway", signal)).toThrow("github-observation-read-refused");
+    expect(calls).toEqual(["user", "user", "user", "orgs/systemsway"].map(path => "https://api.github.com/" + path));
+  });
 
   test("refuses rejected and unreachable initialization without disclosure", async () => {
     const token = "never-print-this";

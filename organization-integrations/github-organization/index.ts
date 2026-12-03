@@ -2,10 +2,13 @@ import * as github from "@pulumi/github";
 import * as pulumi from "@pulumi/pulumi";
 import { OrganizationIntegration } from "@sdlcworks/components";
 import { z } from "zod";
-import declaration, { githubNumericIdentity, readGitHubApi, type GitHubWorld } from "../../providers/github/index.ts";
+import declaration, { githubNumericIdentity, isObservationWorld, readGitHubApi, type GitHubObservationWorld, type GitHubWorld } from "../../providers/github/index.ts";
 
 import {
   memberEvidenceShape,
+  observationEvidenceSchema,
+  observeMember,
+  observeOrganization,
   previewEvidence,
   readMemberEvidence,
   repositoryPermission,
@@ -62,6 +65,17 @@ const configurationSchema = z.strictObject({
   ],
 });
 
+function admitsObservation(
+  allocation: z.infer<typeof memberAllocationSchema>, world: GitHubObservationWorld,
+) {
+  const { subject, repositories } = world.observation.scope;
+  const requested = allocation.repositories ?? [];
+  return allocation.username === subject.login && allocation.role === "admin" &&
+    allocation.mode === "nonexclusive-floor" && requested.length === repositories.length &&
+    repositories.every(repo => requested.some(entry => entry.name === repo.name &&
+      entry.mode === "nonexclusive-floor" && entry.permission === "pull"));
+}
+
 const integration = new OrganizationIntegration({
   metadata: {
     category: "code-host",
@@ -76,6 +90,7 @@ const integration = new OrganizationIntegration({
     externalPrincipalLogin: z.string().nullable(),
     externalMembershipId: z.string().nullable(),
     ...memberEvidenceShape,
+    observation: observationEvidenceSchema.optional(),
   }),
 });
 
@@ -104,7 +119,8 @@ integration.implement(
   {
     stateSchema: z.object({
       organizationLogin: z.string(),
-      organizationSettingsId: z.string(),
+      organizationSettingsId: z.string().optional(),
+      externalOrganizationId: z.string().optional(),
     }),
     resolveWorldCoordinate: async ({ configuration, provider }) => {
       const login = organizationLogin.safeParse(configuration.organizationLogin);
@@ -133,7 +149,31 @@ integration.implement(
         return { refusal: "target-unavailable" };
       }
     },
-    provision: async ({ $, configuration, state, provider, memberAllocations }) => {
+    provision: async ({ $, configuration, state, provider, organizationId, integrationName, memberAllocations }) => {
+      const world = provider as GitHubWorld | GitHubObservationWorld;
+      if (isObservationWorld(world)) {
+        const { scope } = world.observation;
+        const allocation = memberAllocations?.[scope.memberId];
+        if (world.GH_TOKEN !== undefined || scope.organizationId !== organizationId ||
+            scope.integrationName !== integrationName || configuration.organizationLogin !== scope.target.login ||
+            configuration.billingEmail !== undefined || configuration.displayName !== undefined ||
+            !allocation || Object.keys(memberAllocations).length !== 1 ||
+            !admitsObservation(allocation as z.infer<typeof memberAllocationSchema>, world)) {
+          throw new Error("github-observation-provision-refused");
+        }
+        const organization = await observeOrganization(world);
+        state.organizationLogin = organization.login;
+        state.externalOrganizationId = organization.id;
+        delete state.organizationSettingsId;
+        return {
+          externalOrganizationLogin: pulumi.output(organization.login),
+          externalOrganizationId: pulumi.output(organization.id),
+          externalPrincipalLogin: pulumi.output(null),
+          externalMembershipId: pulumi.output(null),
+          observation: pulumi.output({ organization }),
+          convergenceStanding: pulumi.output("converged" as const),
+        };
+      }
       if (configuration.billingEmail === undefined || configuration.displayName === undefined ||
           Object.values(memberAllocations ?? {}).some(allocation => {
             const member = allocation as z.infer<typeof memberAllocationSchema>;
@@ -160,10 +200,33 @@ integration.implement(
         externalMembershipId: pulumi.output(null),
       };
     },
-    allocateMember: async ({ $, allocation, state, provider }) => {
+    allocateMember: async ({ $, allocation, state, provider, organizationId, integrationName, memberId }) => {
       const admitted = allocation as unknown as z.infer<typeof memberAllocationSchema>;
-      if (admitted.mode !== undefined || admitted.repositories?.some(repo => repo.mode !== undefined))
-        throw new Error("github-observation-context-required");
+      const world = provider as GitHubWorld | GitHubObservationWorld;
+      if (isObservationWorld(world)) {
+        const { scope } = world.observation;
+        const targetLogin = state.organizationLogin;
+        const targetId = state.externalOrganizationId;
+        if (world.GH_TOKEN !== undefined || scope.organizationId !== organizationId ||
+            scope.integrationName !== integrationName || scope.memberId !== memberId ||
+            state.organizationSettingsId !== undefined || typeof targetId !== "string" || targetId !== scope.target.id ||
+            typeof targetLogin !== "string" || targetLogin.toLowerCase() !== scope.target.login.toLowerCase() ||
+            !admitsObservation(admitted, world)) throw new Error("github-observation-allocation-refused");
+        const member = await observeMember(world);
+        const satisfied = member.membership.satisfied && member.repositories.every(repo => repo.satisfied);
+        return {
+          externalOrganizationLogin: pulumi.output(targetLogin),
+          externalOrganizationId: pulumi.output(targetId),
+          externalPrincipalLogin: pulumi.output(member.subject?.login ?? null),
+          externalMembershipId: pulumi.output(null),
+          observation: pulumi.output({ organization: { id: targetId, login: targetLogin, settings: "observed-only" as const }, ...member }),
+          convergenceStanding: pulumi.output(satisfied ? "converged" as const : "pending" as const),
+          convergenceReason: pulumi.output(satisfied ? "github-observation-floors-satisfied" : "github-observation-floors-unsatisfied"),
+        };
+      }
+      if (admitted.mode !== undefined || admitted.repositories?.some(repo => repo.mode !== undefined) ||
+          state.organizationSettingsId === undefined) throw new Error("github-observation-context-required");
+      const settingsId = requiredGitHubInput(state.organizationSettingsId, "github-settings-identity-unavailable");
       const githubWorld = githubProvider($`provider`, state.organizationLogin, provider);
       const membership = new github.Membership(
         $`member`,
@@ -195,7 +258,7 @@ integration.implement(
           : readMemberEvidence(provider, owner, admitted.username, admitted.role, resolvedGrants));
       return {
         externalOrganizationLogin: pulumi.output(state.organizationLogin),
-        externalOrganizationId: pulumi.output(state.organizationSettingsId),
+        externalOrganizationId: pulumi.output(settingsId),
         externalPrincipalLogin: pulumi.output(admitted.username),
         externalMembershipId: membership.id,
         organizationMembership: evidence.apply(value => value.organizationMembership),

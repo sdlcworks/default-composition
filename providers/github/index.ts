@@ -31,13 +31,14 @@ type GithubMaterial = z.infer<typeof schema> & {
 };
 export type GithubWorld = GithubMaterial & {
   GITHUB_TOKEN_SCOPES: string[];
+  openOrganizationObservation?: (scope: OrganizationObservationScope) => Promise<GitHubObservationWorld>;
 };
 export type GitHubWorld = GithubWorld;
 
-export async function readGitHubApi(world: GithubMaterial, path: string): Promise<Response> {
+export async function readGitHubApi(world: GithubMaterial, path: string, signal = AbortSignal.timeout(10_000)): Promise<Response> {
   return fetch(new URL(path, world.GITHUB_BASE_URL), {
     redirect: "error",
-    signal: AbortSignal.timeout(10_000),
+    signal,
     headers: {
       accept: "application/vnd.github+json",
       authorization: `Bearer ${world.GH_TOKEN}`,
@@ -162,6 +163,78 @@ const capabilities = {
   },
 } satisfies ProviderCapabilityMap<GithubWorld>;
 
+const coordinateId = z.string().regex(/^[1-9][0-9]*$/);
+const coordinateLogin = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/i);
+const observationScope = z.strictObject({
+  organizationId: z.string().min(1),
+  integrationName: z.string().min(1),
+  memberId: z.string().min(1),
+  actorId: coordinateId,
+  target: z.strictObject({ id: coordinateId, login: coordinateLogin }),
+  subject: z.strictObject({ id: coordinateId, login: coordinateLogin }),
+  repositories: z.array(z.strictObject({
+    id: coordinateId,
+    name: z.enum(["main", "infra-components"]),
+  })).length(2).refine(repos => new Set(repos.map(repo => repo.name)).size === 2 &&
+    new Set(repos.map(repo => repo.id)).size === 2),
+});
+export type OrganizationObservationScope = z.infer<typeof observationScope>;
+export type GitHubObservationWorld = Readonly<{
+  GH_TOKEN?: never;
+  GITHUB_BASE_URL: typeof GITHUB_API_BASE_URL;
+  observation: Readonly<{
+    scope: OrganizationObservationScope;
+    get: (path: string, signal: AbortSignal) => Promise<Response>;
+    close: () => void;
+  }>;
+}>;
+
+export function isObservationWorld(world: unknown): world is GitHubObservationWorld {
+  return typeof world === "object" && world !== null && "observation" in world;
+}
+
+async function openOrganizationObservation(world: GithubWorld, actorId: string, input: OrganizationObservationScope): Promise<GitHubObservationWorld> {
+  const scope = observationScope.parse(input);
+  if (scope.actorId !== actorId || world.GITHUB_BASE_URL !== GITHUB_API_BASE_URL) {
+    throw new Error("github-observation-authority-mismatch");
+  }
+  for (const capability of ["organization-membership-invitations", "repository-collaborator-administration"] as const) {
+    const verdict = await capabilities[capability].validate({ world });
+    if (verdict.outcome !== "satisfied") throw new Error("github-observation-capability-unavailable");
+  }
+  const org = encodeURIComponent(scope.target.login);
+  const user = encodeURIComponent(scope.subject.login);
+  const allowed = new Set([
+    `orgs/${org}`, `users/${user}`, `orgs/${org}/memberships/${user}`,
+    ...scope.repositories.flatMap(repo => {
+      const path = `repos/${org}/${encodeURIComponent(repo.name)}`;
+      return [path, `${path}/collaborators/${user}/permission`];
+    }),
+  ]);
+  const lifetime = new AbortController();
+  const expiry = AbortSignal.timeout(20_000);
+  let material: GithubMaterial | undefined = {
+    GH_TOKEN: world.GH_TOKEN, GITHUB_BASE_URL: GITHUB_API_BASE_URL,
+  };
+  const close = () => {
+    material = undefined;
+    lifetime.abort();
+    expiry.removeEventListener("abort", close);
+  };
+  expiry.addEventListener("abort", close, { once: true });
+  return Object.freeze({
+    GITHUB_BASE_URL: GITHUB_API_BASE_URL,
+    observation: Object.freeze({
+      scope,
+      get: (path: string, signal: AbortSignal) => {
+        if (!material || expiry.aborted || !allowed.has(path)) throw new Error("github-observation-read-refused");
+        return readGitHubApi(material, path, AbortSignal.any([signal, lifetime.signal, expiry]));
+      },
+      close,
+    }),
+  });
+}
+
 export default defineProvider<"github", typeof schema, GithubWorld, typeof capabilities>({
   label: "github",
   credentialRequirement: {
@@ -204,6 +277,9 @@ export default defineProvider<"github", typeof schema, GithubWorld, typeof capab
       world: {
         ...world,
         GITHUB_TOKEN_SCOPES: inspection.scopes,
+        openOrganizationObservation: scope => openOrganizationObservation(
+          { ...world, GITHUB_TOKEN_SCOPES: inspection.scopes }, inspection.userId, scope,
+        ),
       },
     };
   },

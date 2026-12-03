@@ -112,6 +112,98 @@ describe("github organization integration", () => {
     });
   });
 
+  test.each([
+    ["admin", 789, 111, "admin", 200, "converged"],
+    ["admin", 123, 111, "read", 200, "converged"],
+    ["member", 789, 111, "admin", 200, "pending"],
+    ["admin", 789, 999, "admin", 200, "pending"],
+    ["admin", 789, 111, "admin", 403, "pending"],
+    ["admin", 789, 111, "admin", 404, "pending"],
+    ["admin", 789, 111, "admin", 429, "pending"],
+    ["admin", 789, 111, "none", 200, "pending"],
+    ["admin", 789, 111, "ambiguous", 200, "pending"],
+  ] as const)("observes floors without registering grants (%s, %i, %i, %s, %i)", async (role, subjectId, mainId, grade, status, standing) => {
+    const declaration = (await loadGithubProvider()).default;
+    const integration = (await loadGithubOrganization()).default;
+    const realization = integration.realizations.github!;
+    const subject = { id: subjectId, login: "octocat" };
+    const organization = { id: 456, login: "systemsway", type: "Organization" };
+    const repositories = [{ name: "main", id: "111" }, { name: "infra-components", id: "222" }] as const;
+    const requests: string[] = [];
+    globalThis.fetch = (async (url: URL, init?: RequestInit) => {
+      expect(url.origin).toBe("https://api.github.com");
+      expect(init?.method ?? "GET").toBe("GET");
+      requests.push(url.pathname);
+      switch (url.pathname) {
+        case "/user": return Response.json({ id: 123 }, { headers: { "x-oauth-scopes": "admin:org, repo" } });
+        case "/orgs/systemsway": return Response.json(organization);
+        case "/users/octocat": return Response.json(subject);
+        case "/orgs/systemsway/memberships/octocat": return Response.json({ organization, user: subject, state: "active", role });
+        case "/repos/systemsway/main": return Response.json({ id: mainId, name: "main", owner: organization });
+        case "/repos/systemsway/infra-components": return Response.json({ id: 222, name: "infra-components", owner: organization });
+        case "/repos/systemsway/main/collaborators/octocat/permission":
+          return Response.json({ user: subject, permission: grade, role_name: grade }, { status });
+        case "/repos/systemsway/infra-components/collaborators/octocat/permission":
+          return Response.json({ user: subject, permission: "admin", role_name: "admin" });
+        default: throw new Error("unexpected synthetic GET");
+      }
+    }) as typeof fetch;
+    const initialized = await declaration.initialize({ GH_TOKEN: "secret-token" }, { client: null });
+    if (initialized.outcome !== "initialized") throw new Error("initialization failed");
+    const context = { organizationId: "org", integrationName: "github", memberId: "member", $: namingTag };
+    const provider = await initialized.world.openOrganizationObservation!({
+      organizationId: context.organizationId, integrationName: context.integrationName, memberId: context.memberId,
+      actorId: "123", target: { id: "456", login: "systemsway" },
+      subject: { id: String(subjectId), login: subject.login }, repositories: [...repositories],
+    });
+    const state = {};
+    const allocation = {
+      username: subject.login, role: "admin", mode: "nonexclusive-floor",
+      repositories: repositories.map(({ name }) => ({ name, permission: "pull", mode: "nonexclusive-floor" })),
+    };
+    try {
+      await expect(realization.provision({
+        ...context, configuration: { organizationLogin: "systemsway" }, state, provider,
+        memberAllocations: { [context.memberId]: { ...allocation, repositories: [
+          allocation.repositories[0], { ...allocation.repositories[0], name: "MAIN" },
+        ] } },
+      })).rejects.toThrow("github-observation-provision-refused");
+      expect(requests).toEqual(["/user", "/user", "/user"]);
+      const provisioned = await realization.provision({
+        ...context, configuration: { organizationLogin: "systemsway" }, state, provider,
+        memberAllocations: { [context.memberId]: allocation },
+      });
+      expect(integration.opts.outputSchema.parse(resolveOutput(provisioned))).toMatchObject({
+        externalOrganizationId: "456", externalMembershipId: null,
+      });
+      const observed = integration.opts.outputSchema.parse(resolveOutput(await realization.allocateMember({ ...context, state, allocation, provider })));
+      expect(observed).toMatchObject({
+        externalPrincipalLogin: subject.login, externalMembershipId: null, convergenceStanding: standing,
+        observation: { subject: { id: String(subjectId) }, repositories: repositories.map(({ name }) => ({
+          name, direct: { presence: "unknown", grade: "unknown" },
+        })) },
+      });
+      expect(JSON.stringify(observed)).not.toContain("secret-token");
+      expect(state).toEqual({ organizationLogin: "systemsway", externalOrganizationId: "456" });
+      expect(requests).toContain("/repos/systemsway/infra-components/collaborators/octocat/permission");
+      const mainPermission = "/repos/systemsway/main/collaborators/octocat/permission";
+      if (mainId === 111) expect(requests).toContain(mainPermission);
+      else expect(requests).not.toContain(mainPermission);
+      expect(observed.observation?.repositories?.[1]).toMatchObject({
+        name: "infra-components",
+        effective: { kind: "effective", roleName: "admin", basePermission: "admin" },
+        satisfied: true,
+        inherited: role === "admin" ? "organization-admin" : "unknown",
+      });
+      expect(captured.githubProviders).toEqual([]);
+      expect(captured.githubOrganizationSettings).toEqual([]);
+      expect(captured.githubMemberships).toEqual([]);
+      expect(captured.githubRepositoryCollaborators).toEqual([]);
+    } finally {
+      provider.observation.close();
+    }
+  });
+
   test("projects the existing member allocation without requiring repositories", async () => {
     const integration = (await loadGithubOrganization()).default;
     const schema = integration.getPortableSchemas().schemas.member_allocation;
