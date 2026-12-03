@@ -10,15 +10,18 @@ definition: >
   the world-context every realization in that world acts through; and the
   capabilities — the named abilities the world affords through the
   initialized relationship, each described by its author and each carrying
-  its own validation that judged material actually affords it. It exists
-  because everything true of a world rather than of an entity realized in it
-  has exactly one owner; without it a world label is a bare string agreed by
-  convention, material is judged nowhere or everywhere, every realization
-  restates the same context construction, and what a world affords is
-  discovered only when an act against it fails. A world demanding no
-  material and a world declaring no capability are both valid declarations.
-  Capability identity is declaration-scoped; no capability vocabulary exists
-  outside the declarations.
+  its own validation that judged material actually affords it. A capability
+  validation may also answer unavailable-on-this-world — a capability the
+  provider's world cannot afford on its current plane or tier, a named
+  standing distinct from refusal of material. It exists because everything
+  true of a world rather than of an entity realized in it has exactly one
+  owner; without it a world label is a bare string agreed by convention,
+  material is judged nowhere or everywhere, every realization restates the
+  same context construction, and what a world affords is discovered only
+  when an act against it fails. A world demanding no material and a world
+  declaring no capability are both valid declarations. Capability identity
+  is declaration-scoped; no capability vocabulary exists outside the
+  declarations.
 inputs:
   - name: provider-authoring-intent
     counterpart: environment
