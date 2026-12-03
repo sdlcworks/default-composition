@@ -1,3 +1,4 @@
+// sdlc:claim node:providers/github
 import { afterEach, describe, expect, test } from "bun:test";
 
 const originalFetch = globalThis.fetch;
@@ -29,6 +30,15 @@ describe("github provider declaration", () => {
     expect(declaration.credentialElements.GH_TOKEN).toMatchObject({
       required: true,
       confidential: true,
+    });
+    expect(declaration.acquisition).toMatchObject({
+      method: "authorization-code",
+      clientShape: "confidential",
+      scopes: {
+        "organization-membership-invitations": ["admin:org"],
+        "organization-settings": ["admin:org"],
+        "release-publish": ["repo"],
+      },
     });
   });
 

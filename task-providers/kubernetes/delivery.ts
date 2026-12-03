@@ -1,13 +1,13 @@
 import { canonicalize, bytesDigest } from "./canonical";
 import { carriageSource } from "./carriage";
 import type { KubernetesContext, KubernetesDependencies } from "./index";
+import { taskProgramDelivery } from "../task-program";
 
 export type DeliveryBlob = { name: string; bytes: Uint8Array; sha256: string };
 export function kubernetesDeliverySha256(bytes: Uint8Array): string { return bytesDigest(bytes); }
 export function kubernetesDeliveryPayload(bytes: Uint8Array): string { return Buffer.from(bytes).toString("base64"); }
 export async function buildDelivery(context: KubernetesContext, dependencies: KubernetesDependencies): Promise<{ blobs: DeliveryBlob[]; chunks: Array<{ blob: string; ordinal: number; count: number; sha256: string; bytes: Uint8Array }> }> {
-  const archive = await dependencies.fetchContent(context.definition.content.uri);
-  if (bytesDigest(archive) !== context.definition.content.archiveSha256) throw new Error("kubernetes-archive-digest-mismatch");
+  const { archive } = taskProgramDelivery(context.definition);
   const selected = (context.definition.meta.computeConstraints as any).architecture === "arm64" ? context.runners.linuxArm64 : context.runners.linuxAmd64;
   const runner = await dependencies.readFile(selected.path);
   if (bytesDigest(runner) !== selected.sha256) throw new Error("kubernetes-runner-digest-mismatch");
