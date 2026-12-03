@@ -11,9 +11,12 @@ import {
   repositoryPermission,
 } from "../../providers/github/member-standing.ts";
 
+const floorMode = z.literal("nonexclusive-floor").optional();
+
 const repositoryGrantSchema = z.object({
   name: z.string().min(1),
   permission: repositoryPermission,
+  mode: floorMode,
 });
 
 const repositoryGrantsSchema = z.array(repositoryGrantSchema)
@@ -37,6 +40,7 @@ const memberAllocationSchema = z.object({
   username: z.string().min(1),
   role: z.enum(["member", "admin"]).default("member"),
   repositories: repositoryGrantsSchema,
+  mode: floorMode,
 });
 
 const organizationLogin = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/i);
@@ -45,17 +49,26 @@ const organizationIdentity = z.object({
   id: githubNumericIdentity,
 });
 
+const configurationSchema = z.strictObject({
+  organizationLogin: z.string().min(1),
+  billingEmail: z.email().optional(),
+  displayName: z.string().min(1).optional(),
+}).refine(config => (config.billingEmail === undefined) === (config.displayName === undefined), {
+  message: "billingEmail and displayName must be declared together",
+}).meta({
+  oneOf: [
+    { required: ["billingEmail", "displayName"] },
+    { not: { anyOf: [{ required: ["billingEmail"] }, { required: ["displayName"] }] } },
+  ],
+});
+
 const integration = new OrganizationIntegration({
   metadata: {
     category: "code-host",
     external_container: "organization",
     member_allocation: "invitation-backed-membership",
   },
-  configurationSchema: z.object({
-    organizationLogin: z.string().min(1),
-    billingEmail: z.email(),
-    displayName: z.string().min(1),
-  }),
+  configurationSchema,
   memberAllocationSchema,
   outputSchema: z.object({
     externalOrganizationLogin: z.string(),
@@ -65,6 +78,14 @@ const integration = new OrganizationIntegration({
     ...memberEvidenceShape,
   }),
 });
+
+function requiredGitHubInput(value: pulumi.Input<string | undefined>, reason: string): string | pulumi.Output<string> {
+  const requireValue = (resolved: string | undefined) => {
+    if (!resolved) throw new Error(reason);
+    return resolved;
+  };
+  return typeof value === "string" ? requireValue(value) : pulumi.output(value).apply(requireValue);
+}
 
 function githubProvider(
   name: string,
@@ -112,14 +133,21 @@ integration.implement(
         return { refusal: "target-unavailable" };
       }
     },
-    provision: async ({ $, configuration, state, provider }) => {
+    provision: async ({ $, configuration, state, provider, memberAllocations }) => {
+      if (configuration.billingEmail === undefined || configuration.displayName === undefined ||
+          Object.values(memberAllocations ?? {}).some(allocation => {
+            const member = allocation as z.infer<typeof memberAllocationSchema>;
+            return member.mode !== undefined || member.repositories?.some(repo => repo.mode !== undefined);
+          })) throw new Error("github-observation-context-required");
+      const billingEmail = requiredGitHubInput(configuration.billingEmail, "github-settings-configuration-incomplete");
+      const displayName = requiredGitHubInput(configuration.displayName, "github-settings-configuration-incomplete");
       const owner = pulumi.output(configuration.organizationLogin);
       const githubWorld = githubProvider($`provider`, owner, provider);
       const settings = new github.OrganizationSettings(
         $`organization-settings`,
         {
-          billingEmail: configuration.billingEmail,
-          name: configuration.displayName,
+          billingEmail,
+          name: displayName,
         },
         { provider: githubWorld },
       );
@@ -134,6 +162,8 @@ integration.implement(
     },
     allocateMember: async ({ $, allocation, state, provider }) => {
       const admitted = allocation as unknown as z.infer<typeof memberAllocationSchema>;
+      if (admitted.mode !== undefined || admitted.repositories?.some(repo => repo.mode !== undefined))
+        throw new Error("github-observation-context-required");
       const githubWorld = githubProvider($`provider`, state.organizationLogin, provider);
       const membership = new github.Membership(
         $`member`,

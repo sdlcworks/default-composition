@@ -81,6 +81,37 @@ describe("github organization integration", () => {
     })).toThrow();
   });
 
+  test("admits the first-owner observation document and the managed settings document", async () => {
+    const integration = (await loadGithubOrganization()).default;
+    const login = { organizationLogin: "systemsway" };
+    expect(integration.opts.configurationSchema.parse(login)).toEqual(login);
+    const managed = { ...login, billingEmail: "billing@example.com", displayName: "Systemsway" };
+    expect(integration.opts.configurationSchema.parse(managed)).toEqual(managed);
+    expect(integration.opts.configurationSchema.safeParse({ ...login, billingEmail: "billing@example.com" }).success).toBe(false);
+    expect(integration.opts.configurationSchema.safeParse({ ...login, displayName: "Systemsway" }).success).toBe(false);
+    expect(integration.opts.configurationSchema.safeParse({ ...login, extra: true }).success).toBe(false);
+    const floor = {
+      username: "octocat",
+      role: "admin",
+      mode: "nonexclusive-floor",
+      repositories: [{ name: "docs", permission: "pull", mode: "nonexclusive-floor" }],
+    } as const;
+    expect(integration.opts.memberAllocationSchema.parse(floor) as unknown).toEqual(floor);
+    expect(integration.opts.memberAllocationSchema.safeParse({ ...floor, mode: "exclusive" }).success).toBe(false);
+    const schemas = integration.getPortableSchemas().schemas;
+    expect(schemas.configuration).toMatchObject({
+      required: ["organizationLogin"],
+      oneOf: [
+        { required: ["billingEmail", "displayName"] },
+        { not: { anyOf: [{ required: ["billingEmail"] }, { required: ["displayName"] }] } },
+      ],
+    });
+    expect(schemas.member_allocation.properties).toMatchObject({
+      mode: { const: "nonexclusive-floor" },
+      repositories: { items: { properties: { mode: { const: "nonexclusive-floor" } } } },
+    });
+  });
+
   test("projects the existing member allocation without requiring repositories", async () => {
     const integration = (await loadGithubOrganization()).default;
     const schema = integration.getPortableSchemas().schemas.member_allocation;
