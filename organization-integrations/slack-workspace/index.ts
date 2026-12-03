@@ -1,6 +1,7 @@
 import * as pulumi from "@pulumi/pulumi";
 import { OrganizationIntegration } from "@sdlcworks/components";
 import { z } from "zod";
+import { emailAddress } from "../../_internal/email-address.ts";
 import declaration, {
   SLACK_SCIM_API_BASE_URL,
   SLACK_WEB_API_BASE_URL,
@@ -48,7 +49,7 @@ const configurationSchema = z.object({
 });
 
 const memberAllocationSchema = z.object({
-  email: z.email(),
+  email: emailAddress(),
   channels: uniqueNames("duplicate-channel-placement"),
   userGroups: uniqueNames("duplicate-user-group-placement"),
   deactivateOnRemoval: z.literal(true).optional(),

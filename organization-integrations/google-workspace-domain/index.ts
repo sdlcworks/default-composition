@@ -1,6 +1,7 @@
 import * as pulumi from "@pulumi/pulumi";
 import { OrganizationIntegration } from "@sdlcworks/components";
 import { z } from "zod";
+import { emailAddress } from "../../_internal/email-address.ts";
 import declaration from "../../providers/google-workspace/index.ts";
 
 const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -27,8 +28,8 @@ type AccountInputs = Credentials & {
   groups: string[]; licenseSkus: LicenseSku[]; suspended: boolean;
 };
 
-export const workspaceDomainSchema = z.string().regex(
-  /^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/,
+export const workspaceDomainSchema = z.string().max(253).regex(
+  /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/,
 );
 const orgUnitPathSchema = z.string().regex(/^\/(?:[^/]+(?:\/[^/]+)*)?$/);
 const uniqueBy = <T>(key: (value: T) => string, message: string) =>
@@ -46,14 +47,14 @@ export const configurationSchema = z.object({
   customerId: z.string().min(1).optional(),
   orgUnitBase: orgUnitPathSchema.default("/SDLC"),
   ownedGroups: z.array(z.object({
-    email: z.email(), name: z.string().min(1), description: z.string().optional(),
+    email: emailAddress(), name: z.string().min(1), description: z.string().optional(),
   }).strict()).superRefine(uniqueBy((group) => group.email.toLowerCase(), "owned group emails must be unique")).default([]),
 }).strict();
 
 export const memberAllocationSchema = z.object({
-  primaryEmail: z.email(), givenName: z.string().min(1), familyName: z.string().min(1),
+  primaryEmail: emailAddress(), givenName: z.string().min(1), familyName: z.string().min(1),
   orgUnitPath: orgUnitPathSchema,
-  groups: z.array(z.email()).superRefine(uniqueBy((email) => email.toLowerCase(), "groups must be unique")).default([]),
+  groups: z.array(emailAddress()).superRefine(uniqueBy((email) => email.toLowerCase(), "groups must be unique")).default([]),
   licenseSkus: z.array(z.object({ productId: z.string().min(1), skuId: z.string().min(1) }).strict())
     .superRefine(uniqueBy((sku) => `${sku.productId}\0${sku.skuId}`, "license tuples must be unique")).default([]),
   suspended: z.boolean().default(false),

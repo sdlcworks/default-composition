@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { EMAIL_ADDRESS_PATTERN } from "../../_internal/email-address.ts";
 import { generateKeyPairSync } from "node:crypto";
 import {
   captured,
@@ -291,4 +292,18 @@ describe("google workspace reconciliation mechanics", () => {
     });
     expect(calls).toBe(0);
   });
+});
+
+test("projects only RE2-safe email constraints", async () => {
+  const integration = (await loadGoogleWorkspaceDomain()).default;
+  const schemas = integration.getPortableSchemas().schemas as Record<string, unknown>;
+  expect(JSON.stringify(schemas)).not.toMatch(/\(\?(?:=|!|<=|<!)/);
+  for (const path of [
+    "configuration.properties.ownedGroups.items.properties.email",
+    "member_allocation.properties.primaryEmail",
+    "member_allocation.properties.groups.items",
+  ]) {
+    const node = path.split(".").reduce<any>((value, key) => value?.[key], schemas);
+    expect(node?.pattern).toBe(EMAIL_ADDRESS_PATTERN.source);
+  }
 });

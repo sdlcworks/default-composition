@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { EMAIL_ADDRESS_PATTERN } from "../../_internal/email-address.ts";
 import {
   captured,
   loadSlackProvider,
@@ -427,4 +428,16 @@ describe("slack workspace integration", () => {
     });
     expect(updateBody).toEqual({ usergroup: "S1", users: "U2,U9" });
   });
+});
+
+test("projects only RE2-safe email constraints", async () => {
+  const integration = (await loadSlackWorkspace()).default;
+  const schemas = integration.getPortableSchemas().schemas as Record<string, unknown>;
+  expect(JSON.stringify(schemas)).not.toMatch(/\(\?(?:=|!|<=|<!)/);
+  for (const path of [
+    "member_allocation.properties.email",
+  ]) {
+    const node = path.split(".").reduce<any>((value, key) => value?.[key], schemas);
+    expect(node?.pattern).toBe(EMAIL_ADDRESS_PATTERN.source);
+  }
 });

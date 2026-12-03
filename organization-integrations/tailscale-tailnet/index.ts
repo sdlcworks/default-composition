@@ -2,6 +2,7 @@ import * as pulumi from "@pulumi/pulumi";
 import * as tailscale from "@pulumi/tailscale";
 import { OrganizationIntegration } from "@sdlcworks/components";
 import { z } from "zod";
+import { emailAddress } from "../../_internal/email-address.ts";
 import declaration, {
   TAILSCALE_API_BASE_URL,
   TAILSCALE_OAUTH_TOKEN_URL,
@@ -229,7 +230,7 @@ const integration = new OrganizationIntegration({
     policy: z.record(z.string(), z.json()),
   }),
   memberAllocationSchema: z.object({
-    loginEmail: z.email(),
+    loginEmail: emailAddress(),
     role: z.enum(["member", "admin", "it-admin", "network-admin", "auditor"]).default("member"),
     approved: z.literal(true).default(true),
     groups: z.array(z.string().regex(/^group:[a-zA-Z0-9-]+$/)).default([]),

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { EMAIL_ADDRESS_PATTERN } from "../../_internal/email-address.ts";
 import {
   captured,
   loadGithubOrganization,
@@ -444,4 +445,24 @@ describe("github organization integration", () => {
     expect(await outputs?.repositoryStandings?.promise()).toEqual([]);
     expect(reportingRequests).toEqual(["/api/v3/orgs/systemsway/memberships/hubot"]);
   });
+});
+
+test("projects only RE2-safe email constraints", async () => {
+  const integration = (await loadGithubOrganization()).default;
+  const schemas = integration.getPortableSchemas().schemas as Record<string, unknown>;
+  expect(JSON.stringify(schemas)).not.toMatch(/\(\?(?:=|!|<=|<!)/);
+  for (const path of [
+    "configuration.properties.billingEmail",
+  ]) {
+    const node = path.split(".").reduce<any>((value, key) => value?.[key], schemas);
+    expect(node?.pattern).toBe(EMAIL_ADDRESS_PATTERN.source);
+  }
+  for (const address of ["billing@example.com", "first.last+tag@sub.example.co"]) {
+    expect(EMAIL_ADDRESS_PATTERN.test(address)).toBe(true);
+    expect(integration.opts.configurationSchema.safeParse({ organizationLogin: "systemsway", billingEmail: address, displayName: "Systemsway" }).success).toBe(true);
+  }
+  for (const junk of ["not-an-email", "a@b", "@example.com", "a b@example.com", "a@-example.com", "a@example..com"]) {
+    expect(EMAIL_ADDRESS_PATTERN.test(junk)).toBe(false);
+    expect(integration.opts.configurationSchema.safeParse({ organizationLogin: "systemsway", billingEmail: junk, displayName: "Systemsway" }).success).toBe(false);
+  }
 });

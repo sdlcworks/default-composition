@@ -2,6 +2,7 @@ import * as github from "@pulumi/github";
 import * as pulumi from "@pulumi/pulumi";
 import { OrganizationIntegration } from "@sdlcworks/components";
 import { z } from "zod";
+import { emailAddress } from "../../_internal/email-address.ts";
 import declaration, { githubNumericIdentity, isObservationWorld, readGitHubApi, type GitHubObservationWorld, type GitHubWorld } from "../../providers/github/index.ts";
 
 import {
@@ -54,7 +55,7 @@ const organizationIdentity = z.object({
 
 const configurationSchema = z.strictObject({
   organizationLogin: z.string().min(1),
-  billingEmail: z.email().optional(),
+  billingEmail: emailAddress().optional(),
   displayName: z.string().min(1).optional(),
 }).refine(config => (config.billingEmail === undefined) === (config.displayName === undefined), {
   message: "billingEmail and displayName must be declared together",
