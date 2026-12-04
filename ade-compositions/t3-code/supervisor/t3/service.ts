@@ -76,7 +76,7 @@ export function runAsUser<Output>(
 }
 
 function versionsDir(user: DevboxUser): string {
-  return join(user.home, ".t3/runtime/versions");
+  return join(user.home, ".local/share/sdlc/t3/versions");
 }
 
 export function runT3<Output>(config: SupervisorConfig, user: DevboxUser, run: Runner<Output>, args: string[], timeout?: number, input?: string): Promise<Output> {

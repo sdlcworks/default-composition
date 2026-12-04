@@ -58,7 +58,7 @@ test("pinned installation verifies the extracted executable version as the devbo
   assert.equal(calls[0][0], config.binRunuser);
   assert(calls[0].includes(config.binTar));
   assert(calls[0].includes(config.binT3Archive));
-  assert(calls[1].includes("/home/devbox/.t3/runtime/versions/1.2.3/t3"));
+  assert(calls[1].includes("/home/devbox/.local/share/sdlc/t3/versions/1.2.3/t3"));
 });
 
 test("an absent or blank founding brief leaves supervisor state and T3 untouched", async t => {
@@ -96,7 +96,7 @@ test("the supervisor creates the founding project and passes the opening prompt 
   const brief = "# Founding brief\n\n--literal-markdown\n";
   const home = "/home/devbox";
   const project = home + "/.t3/projects/founding-brief";
-  const t3 = home + "/.t3/runtime/versions/1.2.3/t3";
+  const t3 = home + "/.local/share/sdlc/t3/versions/1.2.3/t3";
   const prefix = ["-u", "devbox", "--", "/usr/bin/env", "-i", "HOME=" + home, "USER=devbox",
     "LOGNAME=devbox", "XDG_RUNTIME_DIR=/run/user/1001", "PATH=" + home + "/.local/bin:/usr/local/bin:/usr/bin:/bin"];
   const calls: Array<{ file: string; args: string[]; input: string | undefined }> = [];
