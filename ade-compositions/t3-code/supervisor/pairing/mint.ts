@@ -1,12 +1,8 @@
 const RECORD = Buffer.from("Pairing URL: ");
 const PAIR_FRAGMENT = Buffer.from("/pair#token=");
 const ORIGIN = /^https?:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/;
-const MIN_PAIRING_TOKEN_BYTES = 16;
-const MAX_PAIRING_TOKEN_BYTES = 1024;
-
-const tokenByte = (byte: number): boolean =>
-  (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ||
-  byte === 45 || byte === 46 || byte === 95 || byte === 126;
+const PAIRING_CODE_LENGTH = 12;
+const PAIRING_CODE_ALPHABET = Buffer.from("23456789ABCDEFGHJKLMNPQRSTUVWXYZ");
 
 export class PairingOutputError extends Error {
   constructor() {
@@ -29,9 +25,9 @@ function pairingRecord(stdout: Buffer): Buffer {
   if (marker === -1 || marker >= end) throw new PairingOutputError();
   if (!ORIGIN.test(stdout.subarray(start, marker).toString("latin1"))) throw new PairingOutputError();
   const token = marker + PAIR_FRAGMENT.length;
-  if (end - token < MIN_PAIRING_TOKEN_BYTES || end - token > MAX_PAIRING_TOKEN_BYTES) throw new PairingOutputError();
+  if (end - token !== PAIRING_CODE_LENGTH) throw new PairingOutputError();
   for (let index = token; index < end; index++) {
-    if (!tokenByte(stdout[index])) throw new PairingOutputError();
+    if (!PAIRING_CODE_ALPHABET.includes(stdout[index])) throw new PairingOutputError();
   }
   return Buffer.from(stdout.subarray(start, end));
 }

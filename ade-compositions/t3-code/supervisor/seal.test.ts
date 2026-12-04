@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { mintPairing } from "./pairing/mint.ts";
 import { FACET_BOX_CONTEXT, PAIRING_BOX_CONTEXT, openEnvelope, sealPairing } from "./pairing/seal.ts";
 
-const syntheticToken = "SyntheticPairingToken_0123456789-abc";
+const syntheticToken = "2345ABCDEFGH";
 const pairingUrl = "http://172.17.0.2:3773/pair#token=" + syntheticToken;
 const t3PairOutput = (url: string): string => [
   "Pairing with ca7c72748542 (http://172.17.0.2:3773).",
@@ -57,7 +57,8 @@ test("pairing refuses output without exactly one well-formed pair record", async
     t3PairOutput("http://172.17.0.2:3773/x/pair#token=" + syntheticToken),
     t3PairOutput("http://172.17.0.2:3773/pair#code=" + syntheticToken),
     t3PairOutput("http://172.17.0.2:3773/pair#token=short"),
-    t3PairOutput("http://172.17.0.2:3773/pair#token=" + "a".repeat(1025)),
+    t3PairOutput("http://172.17.0.2:3773/pair#token=2345ABCDEFG0"),
+    t3PairOutput("http://172.17.0.2:3773/pair#token=" + "A".repeat(13)),
     t3PairOutput("http://172.17.0.2:3773/pair#token=" + syntheticToken + "&next=/"),
     t3PairOutput("http://172.17.0.2:3773/pair#token=" + syntheticToken + " trailing"),
     t3PairOutput("http://user:pw@172.17.0.2:3773/pair#token=" + syntheticToken),
