@@ -33,6 +33,21 @@ function observation(witness: SeatWitness, conductionId: string): SeatObservatio
   };
 }
 
+function closed(record: SeatRecord): boolean {
+  return Boolean(record.settled || (record.observed && CLOSING_STAGES.has(record.observed)));
+}
+
+function spanOrder(world: World, record: SeatRecord): number {
+  return world.machines[record.machineKey]?.spans.find(row => row.taskId === record.taskId)?.spanIndex ?? -1;
+}
+
+function superseded(world: World, seatId: string, record: SeatRecord): boolean {
+  const current = world.state.seats[seatId];
+  if (!current || current.epoch < record.epoch) return false;
+  if (current.epoch > record.epoch) return true;
+  return current.taskId !== record.taskId && spanOrder(world, current) > spanOrder(world, record);
+}
+
 function machineFor(seat: SeatConveyance, identities: ReadonlyMap<string, MachineIdentity>): string | undefined {
   for (const [key, identity] of identities) {
     if (identity.machineReservation === seat.machineReservation) return key;
@@ -54,12 +69,12 @@ export function appendSeats(actions: Action[], world: World, identities: Readonl
   for (const seat of [...pending.values()].sort((a, b) => a.seatId.localeCompare(b.seatId))) {
     const record = state.seats[seat.seatId];
     if (record && record.epoch > seat.epoch) continue;
-    if (record?.epoch === seat.epoch && (record.settled || (record.observed && CLOSING_STAGES.has(record.observed)))) continue;
     const key = machineFor(seat, identities);
     if (!key) continue;
     const machine = world.machines[key] ?? empty;
     const span = latest.get(key);
     if (!span) continue;
+    if (record?.epoch === seat.epoch && record.machineKey === key && record.taskId === span.taskId && closed(record)) continue;
     if (identities.get(key)?.principalId !== seat.principalId) {
       actions.push({
         machineKey: key, kind: "ObserveSeat",
@@ -80,15 +95,16 @@ export function appendSeats(actions: Action[], world: World, identities: Readonl
     if (!span || span.state !== "executing") continue;
     for (const witness of seatWitnesses(machine.testimony)) {
       const record = state.seats[witness.seatId];
-      if (!record || record.machineKey !== key || record.epoch !== witness.epoch || record.settled ||
-          record.observed === witness.stage) continue;
+      if (!record || record.machineKey !== key || record.epoch !== witness.epoch || record.taskId !== span.taskId ||
+          record.settled || record.observed === witness.stage ||
+          !state.sentCommands[commandReceiptKey(span.taskId, witness.seatId + "-" + witness.epoch)]) continue;
       actions.push({ machineKey: key, kind: "ObserveSeat", record, observation: observation(witness, span.taskId) });
     }
   }
 
   for (const seatId of Object.keys(state.seats).sort()) {
     const record = state.seats[seatId];
-    if (record.settled || (record.observed && CLOSING_STAGES.has(record.observed))) continue;
+    if (closed(record)) continue;
     const span = latest.get(record.machineKey);
     const sent = world.machines[record.machineKey]?.spans.find(row => row.taskId === record.taskId);
     if (!span || span.state !== "terminal" || sent?.state !== "terminal" || state.upgrades[record.machineKey]) continue;
@@ -153,7 +169,7 @@ export async function conveySeat(
   const receipt = commandReceiptKey(taskId, command.commandId);
   const known = state.seats[seat.seatId];
   if (known?.epoch !== seat.epoch || known.taskId !== taskId || known.machineKey !== action.machineKey) {
-    await save({ seats: { ...state.seats, [seat.seatId]: known?.epoch === seat.epoch ? { ...known, ...record } : record } });
+    await save({ seats: { ...state.seats, [seat.seatId]: record } });
   }
   if (state.sentCommands[receipt]) return;
   await ports.lane.sendCommand(address, command);
@@ -164,9 +180,9 @@ export async function observeSeat(
   ports: Ports, world: World, save: SaveState, action: Extract<Action, { kind: "ObserveSeat" }>, report: Report,
 ): Promise<void> {
   const { observation: seen, record } = action;
+  if (superseded(world, seen.seatId, record)) return;
   const settle = async (settled: boolean) => {
-    const current = world.state.seats[seen.seatId];
-    if (current && current.epoch > record.epoch) return;
+    if (superseded(world, seen.seatId, record)) return;
     await save({ seats: { ...world.state.seats, [seen.seatId]: {
       ...record, observed: seen.stage, ...((settled || CLOSING_STAGES.has(seen.stage)) && { settled: true as const }),
     } } });

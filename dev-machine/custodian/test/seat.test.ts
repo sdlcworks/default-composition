@@ -7,6 +7,7 @@ import { createPlatformPorts, platformConfig } from "../src/adapters/platform.ts
 import { converge, readWorld } from "../src/converge.ts";
 import type { Allocation, SeatConveyance, SeatWitness, World } from "../src/model.ts";
 import { machineKey } from "../src/names.ts";
+import { observeSeat } from "../src/seats.ts";
 import { PortRefusal, PortTransportFault } from "../src/ports.ts";
 import { allocation, at, fakes, identity, key, now, span, testimony, world } from "./fakes.ts";
 import { fakePlatform, rejection, success } from "./platform-server.ts";
@@ -145,6 +146,94 @@ test("treats seat-stale as settled without a retry loop", async () => {
   assert.equal(calls, 1);
   assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-1", observed: "seated", settled: true });
   assert.equal(seatCommands().length, 1);
+});
+
+function replace(view: World) {
+  view.machines[key].spans = [span("terminal"), span("executing", { taskId: "task-2", spanIndex: 2 })];
+  view.machines[key].testimony = guest();
+}
+
+test("a seat-stale relay racing the conduction's replacement does not poison the epoch on the successor", async () => {
+  const { view, fixture, seatCommands } = seated();
+  await converge(fixture.ports, view);
+  view.machines[key].testimony = guest([witness("seated")]);
+  const observe = fixture.ports.seatObserver.observe;
+  let stale = 0;
+  fixture.ports.seatObserver.observe = async (id, seen) => {
+    if (seen.conductionId === "task-1") {
+      stale++;
+      replace(view);
+      throw new PortRefusal("seat-stale");
+    }
+    await observe(id, seen);
+  };
+  await converge(fixture.ports, view);
+  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-1", observed: "seated", settled: true });
+  await converge(fixture.ports, view);
+  await converge(fixture.ports, view);
+  assert.equal(stale, 1);
+  assert.deepEqual(seatCommands().map(command => command.commandId), [seatId + "-1", seatId + "-1"]);
+  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2" });
+  view.machines[key].testimony = guest([witness("seated")]);
+  await converge(fixture.ports, view);
+  await converge(fixture.ports, view);
+  assert.deepEqual(fixture.observations.map(seen => [seen.conductionId, seen.stage]), [["task-2", "seated"]]);
+  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2", observed: "seated" });
+});
+
+test("relays a successor's testimony only once the seat was conveyed to that conduction", async () => {
+  const { view, fixture, seatCommands } = seated();
+  await converge(fixture.ports, view);
+  view.seats = [];
+  replace(view);
+  view.machines[key].testimony = guest([witness("seated")]);
+  await converge(fixture.ports, view);
+  assert.equal(fixture.observations.length, 0);
+  view.seats = [conveyance()];
+  await converge(fixture.ports, view);
+  assert.equal(seatCommands().length, 2);
+  await converge(fixture.ports, view);
+  assert.deepEqual(fixture.observations.map(seen => [seen.conductionId, seen.stage]), [["task-2", "seated"]]);
+});
+
+test("names a credential refusal against the successor after a closed seat on the replaced conduction", async () => {
+  const { view, fixture, seatCommands } = seated();
+  await converge(fixture.ports, view);
+  view.machines[key].testimony = guest([witness("refused", { refusal: "source-unavailable" })]);
+  await converge(fixture.ports, view);
+  replace(view);
+  view.machines[key].testimony = guest([], { codeHost: [] });
+  fixture.ports.codeHost.fetch = async () => { throw new PortRefusal("connection-absent"); };
+  await converge(fixture.ports, view);
+  await converge(fixture.ports, view);
+  assert.equal(seatCommands().length, 1);
+  assert.deepEqual(fixture.observations.map(seen => [seen.conductionId, seen.stage, seen.refusal]), [
+    ["task-1", "refused", "source-unavailable"], ["task-2", "refused", "source-credential-absent"],
+  ]);
+  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2", observed: "refused", settled: true });
+});
+
+test("a delayed observation of the replaced conduction never overwrites the successor's record", async () => {
+  const { view, fixture } = seated();
+  replace(view);
+  const successor = { epoch: 1, machineKey: key, taskId: "task-2" };
+  const old = { epoch: 1, machineKey: key, taskId: "task-1" };
+  const seen = { seatId, epoch: 1, conductionId: "task-1", stage: "seated" as const, at };
+  const save = async (patch: Partial<World["state"]>) => { Object.assign(view.state, patch); };
+  view.state.seats = { [seatId]: successor };
+  await observeSeat(fixture.ports, view, save, { machineKey: key, kind: "ObserveSeat", record: old, observation: seen }, () => {});
+  assert.deepEqual(fixture.observations, []);
+  assert.deepEqual(view.state.seats[seatId], successor);
+
+  for (const outcome of ["accepted", "seat-stale"] as const) {
+    view.state.seats = { [seatId]: old };
+    fixture.ports.seatObserver.observe = async () => {
+      view.state.seats = { [seatId]: successor };
+      if (outcome === "seat-stale") throw new PortRefusal("seat-stale");
+    };
+    await observeSeat(fixture.ports, view, save, { machineKey: key, kind: "ObserveSeat", record: old, observation: seen }, () => {});
+    assert.deepEqual(view.state.seats[seatId], successor);
+  }
 });
 
 test("names missing code-host connection without sending the lane command", async () => {
