@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 const source = fileURLToPath(new URL("../", import.meta.url));
+const revision = /^const revision = (\d+);$/m.exec(readFileSync(join(source, "scripts/build-composition.ts"), "utf8"))![1];
 const programFiles = [
   "flake.lock",
   "flake.nix",
@@ -29,6 +30,11 @@ const programFiles = [
   "supervisor/pairing/seal.ts",
   "supervisor/protocol.ts",
   "supervisor/relay/callback.ts",
+  "supervisor/seat/branch.ts",
+  "supervisor/seat/keeper.ts",
+  "supervisor/seat/materialize.ts",
+  "supervisor/seat/register.ts",
+  "supervisor/seat/state.ts",
   "supervisor/t3/orchestration.ts",
   "supervisor/t3/service.ts",
   "supervisor/testimony.ts",
@@ -42,6 +48,7 @@ const programDirectories = [
   "supervisor/cognition",
   "supervisor/pairing",
   "supervisor/relay",
+  "supervisor/seat",
   "supervisor/t3",
 ];
 
@@ -99,7 +106,7 @@ test("builds byte-identical archives with the declared program and a runner-veri
       archive_path: string; archive_sha256: string;
       platform_archive_path: string; platform_archive_sha256: string;
     };
-    const expected = join(root, destination, "t3-code-" + pin.version + "-r1.tar");
+    const expected = join(root, destination, "t3-code-" + pin.version + "-r" + revision + ".tar");
     assert.equal(result.platform_archive_path, expected);
     assert.equal(result.archive_path, expected + ".gz");
     const gzip = readFileSync(result.archive_path);
@@ -143,7 +150,7 @@ test("builds byte-identical archives with the declared program and a runner-veri
   const platform = unpack("platform", first.tar);
   const manifest = {
     name: "t3-code",
-    version: pin.version + "-r1",
+    version: pin.version + "-r" + revision,
     tree_sha256: recomputeTree(unpacked),
     entry_point: "supervisor/main.ts",
   };
