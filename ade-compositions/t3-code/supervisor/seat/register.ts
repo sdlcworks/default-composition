@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "../config.ts";
 import { isRecord, isSeatCoordinate } from "../protocol.ts";
+import { isRuntimeMode, runtimeModeAbove, servedCeiling, type RuntimeMode } from "../t3/policy.ts";
 
 export type RpcSocket = {
   send(data: string): void;
@@ -15,6 +16,7 @@ export type SeatEditor = {
   fetch: typeof fetch;
   socket(url: string): RpcSocket;
   remaining(): number;
+  report?(reason: string): void;
 };
 
 export type SeatRegistration = { coordinate: string; projectId: string; threadId: string } | { refusal: "editor-unready" };
@@ -22,7 +24,6 @@ export type SeatRegistration = { coordinate: string; projectId: string; threadId
 type ModelSelection = { instanceId: string; model: string };
 
 const REQUEST_TIMEOUT_MS = 20_000;
-const RUNTIME_MODES = new Set(["approval-required", "auto-accept-edits", "auto", "full-access"]);
 const STATUS_RANK: Record<string, number> = { ready: 0, warning: 1, error: 2 };
 const SEGMENT = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -43,6 +44,11 @@ export function seatThreadId(seatId: string): string {
 
 export function seatLaunchCommandId(seatId: string): string {
   return "sdlc-workspace-seat-" + seatId;
+}
+
+export function seatRuntimeCommandId(seatId: string, from: string, to: RuntimeMode): string {
+  const digest = createHash("sha256").update(JSON.stringify(["sdlc-workspace-seat-runtime", seatId, from, to])).digest("hex").slice(0, 32);
+  return "sdlc-workspace-seat-runtime-" + digest;
 }
 
 export function seatBranchCommandId(seatId: string, from: string | null, to: string): string {
@@ -77,9 +83,14 @@ export function chooseModelSelection(config: unknown): ModelSelection | null {
   return { instanceId: provider.instanceId, model: model.slug };
 }
 
-function runtimeMode(config: unknown): string {
+function launchRuntimeMode(config: unknown, ceiling: RuntimeMode): RuntimeMode {
   const mode = isRecord(config) && isRecord(config.settings) ? config.settings.defaultRuntimeMode : undefined;
-  return typeof mode === "string" && RUNTIME_MODES.has(mode) ? mode : "approval-required";
+  if (!isRuntimeMode(mode)) return "approval-required";
+  return runtimeModeAbove(mode, ceiling) ? ceiling : mode;
+}
+
+function threadRuntimeMode(thread: Record<string, unknown>): RuntimeMode | null {
+  return isRuntimeMode(thread.runtimeMode) ? thread.runtimeMode : null;
 }
 
 function deadline(editor: SeatEditor): number {
@@ -218,23 +229,55 @@ export async function register(
   const session = new RpcSession(editor.socket(socketUrl.href));
   try {
     const config = await session.call("server.getConfig", {}, deadline(editor));
+    const ceiling = servedCeiling(config);
+    if (ceiling === null) {
+      editor.report?.("seat-runtime-unconstrained");
+      return { refusal: "editor-unready" };
+    }
     const modelSelection = chooseModelSelection(config);
     if (modelSelection === null) return { refusal: "editor-unready" };
     const threadId = seatThreadId(seatId);
-    const launched = await session.call("orchestration.launchThread", {
+    const lower = async (from: string): Promise<void> => {
+      await session.call("orchestration.dispatchCommand", {
+        type: "thread.runtime-mode.set", commandId: seatRuntimeCommandId(seatId, from, ceiling), threadId, runtimeMode: ceiling,
+      }, deadline(editor));
+    };
+    const launch = () => session.call("orchestration.launchThread", {
       commandId: seatLaunchCommandId(seatId),
       threadId,
       projectId,
       title,
       modelSelection,
-      runtimeMode: runtimeMode(config),
+      runtimeMode: launchRuntimeMode(config, ceiling),
       interactionMode: "default",
       workspaceStrategy: branch === null ? { type: "root" } : { type: "root", branch },
     }, deadline(editor));
-    const thread = isRecord(launched) && isRecord(launched.projection) ? launched.projection.thread : null;
+    let launched: unknown;
+    try {
+      launched = await launch();
+    } catch (refused) {
+      try {
+        await lower("unknown");
+      } catch {
+        throw refused;
+      }
+      launched = await launch();
+    }
+    let thread = isRecord(launched) && isRecord(launched.projection) ? launched.projection.thread : null;
     if (!isRecord(launched) || launched.threadId !== threadId || !isRecord(thread) || thread.id !== threadId ||
         thread.projectId !== projectId || (thread.deletedAt ?? null) !== null || (thread.archivedAt ?? null) !== null) {
       return { refusal: "editor-unready" };
+    }
+    const mode = threadRuntimeMode(thread);
+    if (mode === null || runtimeModeAbove(mode, ceiling)) {
+      await lower(mode ?? "unknown");
+      const reread = await session.call("orchestration.getThreadProjection", { threadId }, deadline(editor));
+      thread = isRecord(reread) && isRecord(reread.thread) ? reread.thread : null;
+      const lowered = isRecord(thread) ? threadRuntimeMode(thread) : null;
+      if (!isRecord(thread) || lowered === null || runtimeModeAbove(lowered, ceiling)) {
+        editor.report?.("seat-runtime-unconstrained");
+        return { refusal: "editor-unready" };
+      }
     }
     const recorded = typeof thread.branch === "string" ? thread.branch : null;
     if (branch !== null && recorded !== branch) {

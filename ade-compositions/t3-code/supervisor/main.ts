@@ -19,6 +19,7 @@ import type { Signal } from "./protocol.ts";
 import { startCallbackRelay } from "./relay/callback.ts";
 import { SeatKeeper } from "./seat/keeper.ts";
 import { readOrchestration } from "./t3/orchestration.ts";
+import { deployPolicy, policyServed, recordPolicyServed } from "./t3/policy.ts";
 import {
   configureAndStart, ensureInstalled, findUser, healthy, privateAddress, region, runAsUser,
   runExecutable, runExecutableBytes, runT3, runUserScript, seedFoundingThread, startFoundingThread, stopService,
@@ -261,7 +262,15 @@ async function main(): Promise<void> {
         install: () => ensureInstalled(config, user, { run: runExecutable }),
         address: () => privateAddress(fetch),
         async serve(host) {
-          await configureAndStart(config, user, host, { run: runExecutable, fetch });
+          const policy = await deployPolicy({
+            check: async staged => { await runT3(config, user, runExecutable, ["policy", "check", staged], 30_000); },
+          }).catch(() => {
+            report("t3-policy-unavailable");
+            return null;
+          });
+          const restart = policy !== null && !await policyServed(STATE_DIR, policy);
+          await configureAndStart(config, user, host, { run: runExecutable, fetch }, restart);
+          if (restart && policy !== null) await recordPolicyServed(STATE_DIR, policy);
           await seedFoundingThread(config.foundingBrief, STATE_DIR, brief => startFoundingThread(config, user, runExecutable, brief))
             .catch(() => report("founding-thread-seed-unavailable"));
         },

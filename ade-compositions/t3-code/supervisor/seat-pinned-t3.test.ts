@@ -11,9 +11,11 @@ import type { SeatCommand, SeatWitness } from "./protocol.ts";
 import { SeatKeeper } from "./seat/keeper.ts";
 import { RpcSession, seatThreadId, type RpcSocket } from "./seat/register.ts";
 import { writeSeatState } from "./seat/state.ts";
+import { deployPolicy, MANAGED_POLICY_PATH } from "./t3/policy.ts";
 
 const T3 = process.env.SEAT_PINNED_T3;
-const skip = T3 ? false : "SEAT_PINNED_T3 names no pinned T3 executable";
+const skip = !T3 ? "SEAT_PINNED_T3 names no pinned T3 executable"
+  : process.getuid?.() !== 0 ? "seats need the administrator-owned managed policy" : false;
 const REMOTE = "https://github.com/acme/app";
 const workspaceId = "0d6f8f4e-7b1a-4d8c-9a3e-6f5e4d3c2b1a";
 const title = "feat/coffee-subscription";
@@ -26,6 +28,7 @@ let origin = "";
 let server: ChildProcess | null = null;
 let revision = "";
 let gitEnv: NodeJS.ProcessEnv = {};
+let priorPolicy: string | null = null;
 
 function git(args: string[], cwd?: string): string {
   return execFileSync("git", args, { encoding: "utf8", env: gitEnv, cwd, stdio: ["ignore", "pipe", "pipe"] });
@@ -61,6 +64,8 @@ async function healthy(base: string): Promise<boolean> {
 
 before(async () => {
   if (skip) return;
+  priorPolicy = await readFile(MANAGED_POLICY_PATH, "utf8").catch(() => null);
+  await deployPolicy({ check: async staged => { execFileSync(T3!, ["policy", "check", staged], { stdio: "ignore" }); } });
   root = await mkdtemp(join(tmpdir(), "seat-pinned-"));
   t3Home = join(root, "t3-home");
   origin = join(root, "origin");
@@ -98,6 +103,10 @@ before(async () => {
 
 after(async () => {
   server?.kill("SIGTERM");
+  if (!skip) {
+    if (priorPolicy === null) await rm(MANAGED_POLICY_PATH, { force: true });
+    else await writeFile(MANAGED_POLICY_PATH, priorPolicy, { mode: 0o644 });
+  }
   if (root) await rm(root, { recursive: true, force: true });
 });
 

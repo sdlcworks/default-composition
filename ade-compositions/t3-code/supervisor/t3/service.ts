@@ -183,12 +183,14 @@ export async function healthy(host: string, port: number, request: typeof fetch)
   }
 }
 
-export async function configureAndStart(config: SupervisorConfig, user: DevboxUser, host: string, deps: ServiceDependencies): Promise<void> {
+export async function configureAndStart(
+  config: SupervisorConfig, user: DevboxUser, host: string, deps: ServiceDependencies, restart = false,
+): Promise<void> {
   if (!isIPv4(host)) throw new Error("t3-bind-address-malformed");
   await deps.run(config.binLoginctl, ["enable-linger", user.name]);
   const envPath = join(user.home, ".t3/service.env");
   const current = await runUserScript(config, user, deps.run, SERVICE_ENV_HOST, [envPath]);
-  if (current.trim() === "T3CODE_HOST=" + host && await healthy(host, config.adePort, deps.fetch)) return;
+  if (!restart && current.trim() === "T3CODE_HOST=" + host && await healthy(host, config.adePort, deps.fetch)) return;
 
   await runUserScript(config, user, deps.run, WRITE_SERVICE_ENV, [envPath, host, String(config.adePort)]);
   await runT3(config, user, deps.run, ["service", "install"], 30_000);

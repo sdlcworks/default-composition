@@ -36,6 +36,7 @@ const programFiles = [
   "supervisor/seat/register.ts",
   "supervisor/seat/state.ts",
   "supervisor/t3/orchestration.ts",
+  "supervisor/t3/policy.ts",
   "supervisor/t3/service.ts",
   "supervisor/testimony.ts",
   "t3-pin.json",

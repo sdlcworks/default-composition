@@ -36,6 +36,18 @@ test("healthy service with a matching host remains running", async () => {
   assert(!calls.some(call => call.some(arg => ["install", "daemon-reload", "restart"].includes(arg))));
 });
 
+test("a changed managed policy restarts a healthy service so the editor loads it", async () => {
+  const calls: string[][] = [];
+  await configureAndStart(config, user, "10.1.2.3", {
+    run: async (file, args) => {
+      calls.push([file, ...args]);
+      return "T3CODE_HOST=10.1.2.3\n";
+    },
+    fetch: async () => Response.json({ environmentId: "environment" }),
+  }, true);
+  assert(calls.some(call => call.includes("restart") && call.includes("t3code.service")));
+});
+
 test("pinned installation verifies the extracted executable version as the devbox user", async () => {
   const calls: string[][] = [];
   const run = async (file: string, args: string[]) => {

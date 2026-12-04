@@ -10,7 +10,7 @@ export type SeatKeeperDependencies = {
   now(): number;
   witness(witness: SeatWitness): void;
   machine: Omit<SeatMachine, "remaining">;
-  editor: Omit<SeatEditor, "remaining">;
+  editor: Omit<SeatEditor, "remaining" | "report">;
   report(reason: string): void;
 };
 
@@ -51,7 +51,7 @@ export class SeatKeeper {
   }
 
   async #run(command: SeatCommand): Promise<void> {
-    const { stateDir, environmentPublicKey, now, witness, machine, editor } = this.#deps;
+    const { stateDir, environmentPublicKey, now, witness, machine, editor, report } = this.#deps;
     const prior = await readSeatState(stateDir, command.seatId);
     if (prior && prior.epoch > command.epoch) return;
     if (prior?.epoch === command.epoch && prior.conduction === environmentPublicKey && prior.witness && SETTLED.has(prior.witness.stage)) {
@@ -97,7 +97,7 @@ export class SeatKeeper {
     let coordinate: string | null;
     try {
       const registered = await register(
-        { ...editor, remaining }, command.seatId, seatProjectRoot(machine.home, command), seatTitle(command), threadBranch(placed.branches),
+        { ...editor, remaining, report }, command.seatId, seatProjectRoot(machine.home, command), seatTitle(command), threadBranch(placed.branches),
       );
       coordinate = "coordinate" in registered ? registered.coordinate : null;
     } catch {

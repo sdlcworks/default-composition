@@ -11,7 +11,7 @@ import { dispatch, type CommandContext } from "./commands.ts";
 import { generateEnvironmentKey } from "./pairing/seal.ts";
 import { parseCommand, SEAT_COORDINATE_PATTERN, type SeatCommand, type SeatWitness } from "./protocol.ts";
 import { SeatKeeper } from "./seat/keeper.ts";
-import { chooseModelSelection, seatBranchCommandId, seatLaunchCommandId, seatThreadId, type RpcSocket } from "./seat/register.ts";
+import { chooseModelSelection, seatBranchCommandId, seatLaunchCommandId, seatRuntimeCommandId, seatThreadId, type RpcSocket } from "./seat/register.ts";
 import { readSeatState, writeSeatState } from "./seat/state.ts";
 import { TestimonyState } from "./testimony.ts";
 
@@ -93,7 +93,11 @@ async function placeExisting(dir: string, options: { origin?: string; at?: strin
   realGit(["-C", dir, "checkout", "--quiet", "--detach", options.at ?? revision]);
 }
 
-type EditorState = { projects: Array<Record<string, unknown>>; launches: Map<string, string>; branches: Map<string, string | null> };
+type EditorState = {
+  projects: Array<Record<string, unknown>>; launches: Map<string, string>; branches: Map<string, string | null>; modes?: Map<string, string>;
+};
+const SERVED_POLICY = { organization: "SDLC Works", lockedSettings: ["defaultRuntimeMode"], limits: { maxRuntimeMode: "auto" } };
+const MODE_RANK = ["approval-required", "auto-accept-edits", "auto", "full-access"];
 
 async function fixture(options: {
   credential?: CredentialStanding | CredentialStanding[];
@@ -107,6 +111,10 @@ async function fixture(options: {
   key?: string;
   editorState?: EditorState;
   threadDeleted?: boolean;
+  policy?: Record<string, unknown> | null;
+  settings?: Record<string, unknown>;
+  launchRefusesAboveCeiling?: boolean;
+  lowerFails?: boolean;
 } = {}) {
   const home = options.home ?? await mkdtemp(join(tmpdir(), "seat-home-"));
   const stateDir = options.stateDir ?? await mkdtemp(join(tmpdir(), "seat-state-"));
@@ -118,8 +126,12 @@ async function fixture(options: {
   const editorState: EditorState = options.editorState ?? {
     projects: options.projectsAt?.(join(home, "workspaces", workspaceId, "main", "app")) ?? [], launches: new Map(), branches: new Map(),
   };
+  const modes = editorState.modes ??= new Map();
+  const policy = options.policy === undefined ? SERVED_POLICY : options.policy;
+  const reports: string[] = [];
   const keeper = new SeatKeeper({
-    stateDir, environmentPublicKey: options.key ?? conductionKey, now: () => now, witness: witness => witnesses.push(structuredClone(witness)), report: () => undefined,
+    stateDir, environmentPublicKey: options.key ?? conductionKey, now: () => now, witness: witness => witnesses.push(structuredClone(witness)),
+    report: reason => reports.push(reason),
     machine: {
       home,
       async userScript(script, args) {
@@ -171,8 +183,19 @@ async function fixture(options: {
             const request = JSON.parse(data);
             requests.push({ tag: request.tag, payload: request.payload });
             let value: unknown;
+            const fail = () => setImmediate(() => emit("message", { data: JSON.stringify({ _tag: "Exit", requestId: request.id, exit: { _tag: "Failure", cause: {} } }) }));
             if (request.tag === "server.getConfig") {
-              value = { providers: options.providers ?? [{ instanceId: "codex", enabled: true, status: "ready", models: [{ slug: "gpt-5", isDefault: true }] }], settings: {} };
+              value = {
+                providers: options.providers ?? [{ instanceId: "codex", enabled: true, status: "ready", models: [{ slug: "gpt-5", isDefault: true }] }],
+                settings: options.settings ?? (policy ? { defaultRuntimeMode: "auto" } : {}), ...(policy ? { managedPolicy: policy } : {}),
+              };
+            } else if (request.tag === "orchestration.getThreadProjection") {
+              const threadId = request.payload.threadId;
+              value = { thread: { id: threadId, projectId, branch: editorState.branches.get(threadId) ?? null, runtimeMode: modes.get(threadId), deletedAt: null, archivedAt: null } };
+            } else if (request.tag === "orchestration.dispatchCommand" && request.payload.type === "thread.runtime-mode.set") {
+              if (options.lowerFails || !modes.has(request.payload.threadId)) return fail();
+              modes.set(request.payload.threadId, request.payload.runtimeMode);
+              value = { sequence: 3 };
             } else if (request.tag === "orchestration.dispatchCommand") {
               const recorded = editorState.branches.get(request.payload.threadId) ?? null;
               if (request.payload.expectedBranch !== recorded) {
@@ -184,14 +207,17 @@ async function fixture(options: {
             } else {
               const known = editorState.launches.get(request.payload.commandId);
               const threadId = known ?? request.payload.threadId;
+              if (options.launchRefusesAboveCeiling && known !== undefined &&
+                  MODE_RANK.indexOf(modes.get(threadId) ?? "full-access") > MODE_RANK.indexOf("auto")) return fail();
               editorState.launches.set(request.payload.commandId, threadId);
               if (known === undefined) editorState.branches.set(threadId, request.payload.workspaceStrategy.branch ?? null);
+              if (!modes.has(threadId)) modes.set(threadId, request.payload.runtimeMode);
               value = {
                 threadId, resumed: known !== undefined,
                 projection: {
                   thread: {
                     id: threadId, projectId: request.payload.projectId, branch: editorState.branches.get(threadId) ?? null,
-                    deletedAt: options.threadDeleted ? at() : null, archivedAt: null,
+                    runtimeMode: modes.get(threadId), deletedAt: options.threadDeleted ? at() : null, archivedAt: null,
                   },
                   runs: [],
                 },
@@ -212,7 +238,7 @@ async function fixture(options: {
   const placement = join(home, "workspaces", workspaceId, "main", "app");
   const cleanup = async () => { await rm(home, { recursive: true, force: true }); await rm(stateDir, { recursive: true, force: true }); };
   const writes = () => git.filter(call => WRITES.has(call.args[0]) || WRITES.has(call.args[2]));
-  return { home, stateDir, git, t3, requests, witnesses, run, placement, cleanup, keeper, editorState, writes };
+  return { home, stateDir, git, t3, requests, witnesses, run, placement, cleanup, keeper, editorState, writes, modes, reports };
 }
 
 test("parses a well-formed workspace-seat command and refuses unsafe or malformed fields", () => {
@@ -290,7 +316,7 @@ test("registers the placement in T3 through an idle launch naming the checkout's
     const launch = seat.requests[1].payload as Record<string, unknown>;
     assert.deepEqual(launch, {
       commandId: seatLaunchCommandId(seatId), threadId, projectId, title: "app",
-      modelSelection: { instanceId: "codex", model: "gpt-5" }, runtimeMode: "approval-required", interactionMode: "default",
+      modelSelection: { instanceId: "codex", model: "gpt-5" }, runtimeMode: "auto", interactionMode: "default",
       workspaceStrategy: { type: "root", branch: title },
     });
     assert(!Object.hasOwn(launch, "initialMessage"));
@@ -661,5 +687,88 @@ test("a successor conduction on the retained disk re-proves the seat instead of 
     assert.equal(await readFile(join(first.placement, "edit.txt"), "utf8"), "member edit");
   } finally {
     await first.cleanup();
+  }
+});
+
+test("a seat is refused as editor-unready, with nothing launched, when the served policy sets no Auto ceiling", async () => {
+  for (const policy of [null, { ...SERVED_POLICY, limits: { maxRuntimeMode: "full-access" } }, { ...SERVED_POLICY, limits: {} }]) {
+    const seat = await fixture({ policy });
+    try {
+      const witness = await seat.run();
+      assert.deepEqual({ stage: witness.stage, refusal: witness.refusal }, { stage: "refused", refusal: "editor-unready" });
+      assert.deepEqual(seat.requests.map(request => request.tag), ["server.getConfig"]);
+      assert.deepEqual(seat.reports, ["seat-runtime-unconstrained"]);
+    } finally {
+      await seat.cleanup();
+    }
+  }
+});
+
+test("a fresh seat launches at the ceiling even when the editor default would be broader", async () => {
+  const seat = await fixture({ settings: { defaultRuntimeMode: "full-access" } });
+  try {
+    assert.equal((await seat.run()).stage, "seated");
+    assert.equal((seat.requests[1].payload as Record<string, unknown>).runtimeMode, "auto");
+    assert.equal(seat.modes.get(seatThreadId(seatId)), "auto");
+    assert.deepEqual(seat.requests.map(request => request.tag), ["server.getConfig", "orchestration.launchThread"]);
+  } finally {
+    await seat.cleanup();
+  }
+  const supervised = await fixture({ settings: { defaultRuntimeMode: "approval-required" } });
+  try {
+    assert.equal((await supervised.run()).stage, "seated");
+    assert.equal(supervised.modes.get(seatThreadId(seatId)), "approval-required");
+  } finally {
+    await supervised.cleanup();
+  }
+});
+
+test("an existing full-access seat thread is lowered to Auto once and keeps its coordinate", async () => {
+  for (const launchRefusesAboveCeiling of [false, true]) {
+    const threadId = seatThreadId(seatId);
+    const seat = await fixture({
+      launchRefusesAboveCeiling,
+      editorState: {
+        projects: [], launches: new Map([[seatLaunchCommandId(seatId), threadId]]), branches: new Map([[threadId, title]]),
+        modes: new Map([[threadId, "full-access"]]),
+      },
+    });
+    try {
+      const first = await seat.run();
+      assert.equal(first.stage, "seated", JSON.stringify(first));
+      assert.equal(first.coordinate, "/" + environmentId + "/" + threadId);
+      assert.equal(seat.modes.get(threadId), "auto");
+      const lowering = seat.requests.filter(request => (request.payload as Record<string, unknown>)?.type === "thread.runtime-mode.set");
+      assert.equal(lowering.length, 1);
+      assert.deepEqual(lowering[0].payload, {
+        type: "thread.runtime-mode.set", threadId, runtimeMode: "auto",
+        commandId: seatRuntimeCommandId(seatId, launchRefusesAboveCeiling ? "unknown" : "full-access", "auto"),
+      });
+      const before = seat.requests.length;
+      const again = await seat.run(seatCommand({ epoch: 2, commandId: seatId + "-2" }));
+      assert.equal(again.coordinate, first.coordinate);
+      assert.deepEqual(seat.requests.slice(before).map(request => request.tag), ["server.getConfig", "orchestration.launchThread"]);
+    } finally {
+      await seat.cleanup();
+    }
+  }
+});
+
+test("a seat whose full-access thread cannot be lowered is refused and reported", async () => {
+  const threadId = seatThreadId(seatId);
+  const seat = await fixture({
+    lowerFails: true,
+    editorState: {
+      projects: [], launches: new Map([[seatLaunchCommandId(seatId), threadId]]), branches: new Map([[threadId, title]]),
+      modes: new Map([[threadId, "full-access"]]),
+    },
+  });
+  try {
+    const witness = await seat.run();
+    assert.deepEqual({ stage: witness.stage, refusal: witness.refusal, coordinate: witness.coordinate },
+      { stage: "refused", refusal: "editor-unready", coordinate: null });
+    assert.equal(seat.modes.get(threadId), "full-access");
+  } finally {
+    await seat.cleanup();
   }
 });

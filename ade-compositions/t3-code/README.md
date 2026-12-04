@@ -24,7 +24,26 @@ The seat test drives the real pinned `t3` executable and real git. Extract the
 SEAT_PINNED_T3=/absolute/path/to/t3 node --test ade-compositions/t3-code/supervisor/seat-pinned-t3.test.ts
 ```
 
-Without `SEAT_PINNED_T3` the test is skipped.
+Without `SEAT_PINNED_T3` the test is skipped. Seats require the managed
+runtime policy, which lives at the administrator-owned `/etc/t3code/policy.json`,
+so the test runs only as root; it restores any policy it found.
+
+## Check the managed runtime policy against the pinned T3 release
+
+The supervisor writes `/etc/t3code/policy.json` before serving T3: every thread is
+capped at Auto, Auto is the locked default, only Claude and Codex drivers run,
+T3 Connect and self-update are off. The pinned checker validates the staged file
+before it is placed, and T3 restarts once per policy change. Run as root on a
+disposable host:
+
+```sh
+RUNTIME_POLICY_PINNED_T3=/absolute/path/to/t3 node --test ade-compositions/t3-code/supervisor/runtime-policy-pinned-t3.test.ts
+```
+
+The policy is enforced by the T3 server for every browser session. It is not
+OS containment: agents run as the devbox user, so a Claude Auto agent is bounded
+only by Claude's own review, while T3 asks Codex to run Auto agents in Codex's
+workspace-write sandbox.
 
 ## Build the composition package
 
