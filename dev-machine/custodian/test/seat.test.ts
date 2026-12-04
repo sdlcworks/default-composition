@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { generateEnvironmentKey } from "../../../ade-compositions/t3-code/supervisor/pairing/seal.ts";
-import type { SupervisorTestimony } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import { parseCommand, parseTestimony, type SupervisorTestimony } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
 import { createPlatformPorts, platformConfig } from "../src/adapters/platform.ts";
 import { converge, readWorld } from "../src/converge.ts";
 import type { Allocation, SeatConveyance, SeatWitness, World } from "../src/model.ts";
@@ -66,7 +66,7 @@ test("sends one workspace-seat command per seat epoch to the executing conductio
   await converge(fixture.ports, view);
   assert.deepEqual(seatCommands(), [{
     version: 1, commandId: seatId + "-1", kind: "workspace-seat", seatId, epoch: 1, principalId: "principal", workspaceId,
-    roots: [{ path: "app", provider: "github", owner: "acme", repository: "app", revision }],
+    roots: [{ path: "app", provider: "github", owner: "acme", repository: "app", revision }], environmentPublicKey,
   }]);
   assert.match(seatCommands()[0].commandId, /^[A-Za-z0-9_-]{1,128}$/);
   view.seats = [conveyance({ epoch: 2 })];
@@ -90,7 +90,7 @@ test("waits while the machine rests and re-conveys to the woken conduction", asy
   await converge(fixture.ports, view);
   await converge(fixture.ports, view);
   assert.equal(seatCommands().length, 2);
-  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2" });
+  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2", environmentPublicKey });
 });
 
 test("relays guest witnesses bound to the current conduction once per stage", async () => {
@@ -144,7 +144,7 @@ test("treats seat-stale as settled without a retry loop", async () => {
   await converge(fixture.ports, view);
   await converge(fixture.ports, view);
   assert.equal(calls, 1);
-  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-1", observed: "seated", settled: true });
+  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-1", environmentPublicKey, observed: "seated", settled: true });
   assert.equal(seatCommands().length, 1);
 });
 
@@ -168,17 +168,17 @@ test("a seat-stale relay racing the conduction's replacement does not poison the
     await observe(id, seen);
   };
   await converge(fixture.ports, view);
-  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-1", observed: "seated", settled: true });
+  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-1", environmentPublicKey, observed: "seated", settled: true });
   await converge(fixture.ports, view);
   await converge(fixture.ports, view);
   assert.equal(stale, 1);
   assert.deepEqual(seatCommands().map(command => command.commandId), [seatId + "-1", seatId + "-1"]);
-  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2" });
+  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2", environmentPublicKey });
   view.machines[key].testimony = guest([witness("seated")]);
   await converge(fixture.ports, view);
   await converge(fixture.ports, view);
   assert.deepEqual(fixture.observations.map(seen => [seen.conductionId, seen.stage]), [["task-2", "seated"]]);
-  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2", observed: "seated" });
+  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2", environmentPublicKey, observed: "seated" });
 });
 
 test("relays a successor's testimony only once the seat was conveyed to that conduction", async () => {
@@ -210,7 +210,7 @@ test("names a credential refusal against the successor after a closed seat on th
   assert.deepEqual(fixture.observations.map(seen => [seen.conductionId, seen.stage, seen.refusal]), [
     ["task-1", "refused", "source-unavailable"], ["task-2", "refused", "source-credential-absent"],
   ]);
-  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2", observed: "refused", settled: true });
+  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2", environmentPublicKey, observed: "refused", settled: true });
 });
 
 test("a delayed observation of the replaced conduction never overwrites the successor's record", async () => {
@@ -349,4 +349,28 @@ test("reads pending seats and posts observations on the offering's scoped paths"
   await assert.rejects(ports.seats.pending(), { name: "PortRefusal", kind: "platform-response-invalid" });
   await ports.seatObserver.observe(seatId, observation);
   await assert.rejects(ports.seatObserver.observe(seatId, observation), { name: "PortRefusal", kind: "seat-stale" });
+});
+
+test("relays a successor's witness only from testimony bearing the key the command was conveyed to", async () => {
+  const successorKey = generateEnvironmentKey().publicKey;
+  const { view, fixture, seatCommands } = seated();
+  await converge(fixture.ports, view);
+  view.machines[key].testimony = guest([witness("seated")]);
+  await converge(fixture.ports, view);
+  view.machines[key].spans = [span("terminal"), span("executing", { taskId: "task-2", spanIndex: 2 })];
+  view.machines[key].testimony = guest([witness("seated")], { environmentPublicKey: successorKey });
+  await converge(fixture.ports, view);
+  assert.deepEqual(seatCommands().map(command => [command.commandId, (command as { environmentPublicKey?: string }).environmentPublicKey]), [
+    [seatId + "-1", environmentPublicKey], [seatId + "-1", successorKey],
+  ]);
+  assert.deepEqual(view.state.seats[seatId], { epoch: 1, machineKey: key, taskId: "task-2", environmentPublicKey: successorKey });
+  view.machines[key].testimony = guest([witness("seated", { at: "2026-12-04T12:00:00.000Z" })]);
+  await converge(fixture.ports, view);
+  assert.deepEqual(fixture.observations.map(seen => seen.conductionId), ["task-1"]);
+  view.machines[key].testimony = guest([witness("seated", { at: "2026-12-04T12:00:00.000Z" })], { environmentPublicKey: successorKey });
+  await converge(fixture.ports, view);
+  assert.deepEqual(fixture.observations.map(seen => [seen.conductionId, seen.at]), [["task-1", at], ["task-2", "2026-12-04T12:00:00.000Z"]]);
+  for (const command of seatCommands()) assert.deepEqual(parseCommand(command), command);
+  assert.deepEqual(parseTestimony(guest([witness("seated")]), 0).seats?.map(seen => seen.stage), ["seated"]);
+  assert.equal(Object.hasOwn(parseTestimony(guest(), 0), "seats"), false);
 });

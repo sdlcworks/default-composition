@@ -1,4 +1,4 @@
-import { SUPERVISOR_PROTOCOL_VERSION, type SupervisorTestimony } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import { SEAT_COMMAND_KIND, SUPERVISOR_PROTOCOL_VERSION, type SupervisorTestimony } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
 import { commandReceiptKey, latestSpan } from "./decide.ts";
 import type {
   Action, CustodianState, MachineIdentity, MachineView, SeatCommand, SeatConveyance, SeatObservation, SeatRecord, SeatStage,
@@ -10,18 +10,12 @@ import { PortRefusal, type Ports } from "./ports.ts";
 type SaveState = (patch: Partial<CustodianState>) => Promise<void>;
 type Report = (event: string) => void;
 
-const SEAT_COMMAND_KIND = "workspace-seat";
-const SEAT_STAGES = new Set<SeatStage>(["conveying", "materializing", "seated", "refused", "concluded"]);
 const CLOSING_STAGES = new Set<SeatStage>(["refused", "concluded"]);
 const SETTLING_REFUSALS = new Set(["seat-stale", "seat-absent", "seat-invalid"]);
 const CREDENTIAL_REFUSALS = new Set(["connection-absent", "connection-expired", "allocation-absent"]);
 
 function seatWitnesses(testimony: SupervisorTestimony | null): SeatWitness[] {
-  const seats: unknown = testimony && (testimony as SupervisorTestimony & { seats?: unknown }).seats;
-  if (!Array.isArray(seats)) return [];
-  return seats.filter((seat): seat is SeatWitness => typeof seat === "object" && seat !== null &&
-    typeof seat.seatId === "string" && Number.isSafeInteger(seat.epoch) && SEAT_STAGES.has(seat.stage) &&
-    typeof seat.at === "string" && Array.isArray(seat.roots));
+  return testimony?.seats ?? [];
 }
 
 function observation(witness: SeatWitness, conductionId: string): SeatObservation {
@@ -96,6 +90,7 @@ export function appendSeats(actions: Action[], world: World, identities: Readonl
     for (const witness of seatWitnesses(machine.testimony)) {
       const record = state.seats[witness.seatId];
       if (!record || record.machineKey !== key || record.epoch !== witness.epoch || record.taskId !== span.taskId ||
+          !record.environmentPublicKey || record.environmentPublicKey !== machine.testimony?.environmentPublicKey ||
           record.settled || record.observed === witness.stage ||
           !state.sentCommands[commandReceiptKey(span.taskId, witness.seatId + "-" + witness.epoch)]) continue;
       actions.push({ machineKey: key, kind: "ObserveSeat", record, observation: observation(witness, span.taskId) });
@@ -140,8 +135,14 @@ export async function conveySeat(
   ports: Ports, world: World, save: SaveState, action: Extract<Action, { kind: "ConveySeat" }>, report: Report,
 ): Promise<void> {
   const { state } = world;
-  const { seat, taskId, address } = action;
-  const record: SeatRecord = { epoch: seat.epoch, machineKey: action.machineKey, taskId };
+  const { seat, taskId, address, environmentPublicKey } = action;
+  const record: SeatRecord = { epoch: seat.epoch, machineKey: action.machineKey, taskId, environmentPublicKey };
+  const known = state.seats[seat.seatId];
+  const sameConduction = known?.epoch === seat.epoch && known.taskId === taskId && known.machineKey === action.machineKey;
+  if (sameConduction && known.environmentPublicKey && known.environmentPublicKey !== environmentPublicKey) {
+    report("custodian-seat-conduction-key-mismatch");
+    return;
+  }
   let absent: boolean | null;
   try {
     absent = await credentialAbsent(ports, state, world.machines[action.machineKey]?.testimony ?? null, action);
@@ -165,11 +166,13 @@ export async function conveySeat(
     version: SUPERVISOR_PROTOCOL_VERSION, commandId: seat.seatId + "-" + seat.epoch, kind: SEAT_COMMAND_KIND,
     seatId: seat.seatId, epoch: seat.epoch, principalId: seat.principalId, workspaceId: seat.workspaceId,
     roots: seat.selection.roots.map(({ path, provider, owner, repository, revision }) => ({ path, provider, owner, repository, revision })),
+    environmentPublicKey,
   };
   const receipt = commandReceiptKey(taskId, command.commandId);
-  const known = state.seats[seat.seatId];
-  if (known?.epoch !== seat.epoch || known.taskId !== taskId || known.machineKey !== action.machineKey) {
+  if (!sameConduction) {
     await save({ seats: { ...state.seats, [seat.seatId]: record } });
+  } else if (!known.environmentPublicKey) {
+    await save({ seats: { ...state.seats, [seat.seatId]: { ...known, environmentPublicKey } } });
   }
   if (state.sentCommands[receipt]) return;
   await ports.lane.sendCommand(address, command);

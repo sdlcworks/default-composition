@@ -1,8 +1,11 @@
 import type { ProviderInstance } from "./cognition/seed.ts";
 import type { ConsumptionReader } from "./cognition/consumption.ts";
-import { newestAcknowledgements, parseTestimony, type Acknowledgement, type CodeHostWitness, type Signal, type SupervisorTestimony } from "./protocol.ts";
+import {
+  MAX_SEAT_WITNESSES, newestAcknowledgements, parseTestimony, type Acknowledgement, type CodeHostWitness, type SeatWitness,
+  type Signal, type SupervisorTestimony,
+} from "./protocol.ts";
 
-type Status = Pick<SupervisorTestimony, "readiness" | "activity" | "restElection" | "pairing" | "cognition" | "acknowledgements" | "codeHost">;
+type Status = Pick<SupervisorTestimony, "readiness" | "activity" | "restElection" | "pairing" | "cognition" | "acknowledgements" | "codeHost" | "seats">;
 
 function unavailable(reason: string): Signal {
   return { state: "unknown", reason, lastActivityAt: null };
@@ -22,6 +25,7 @@ export class TestimonyState {
   cognition: Status["cognition"] = { observability: "unavailable", instances: [] };
   acknowledgements: Status["acknowledgements"] = [];
   readonly #codeHost = new Map<string, CodeHostWitness>();
+  readonly #seats = new Map<string, SeatWitness>();
 
   constructor(bootId: string, t3Version: string, environmentPublicKey: string) {
     this.#bootId = bootId;
@@ -43,6 +47,15 @@ export class TestimonyState {
 
   witnessCodeHost(witness: CodeHostWitness): void {
     this.#codeHost.set(witness.principalId, witness);
+  }
+
+  witnessSeat(witness: SeatWitness): void {
+    this.#seats.delete(witness.seatId);
+    this.#seats.set(witness.seatId, structuredClone(witness));
+    for (const seatId of this.#seats.keys()) {
+      if (this.#seats.size <= MAX_SEAT_WITNESSES) break;
+      this.#seats.delete(seatId);
+    }
   }
 
   expireCodeHost(nowMs: number): void {
@@ -94,6 +107,7 @@ export class TestimonyState {
       cognition: this.cognition,
       acknowledgements: this.acknowledgements,
       ...(this.#codeHost.size && { codeHost: [...this.#codeHost.values()] }),
+      ...(this.#seats.size && { seats: [...this.#seats.values()].reverse() }),
     };
   }
 

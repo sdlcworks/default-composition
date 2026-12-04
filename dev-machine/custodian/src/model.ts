@@ -1,4 +1,8 @@
-import type { CodeHostWitness, Command, SupervisorTestimony, Tokens } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import type {
+  CodeHostWitness, Command, ConfirmedSeatRoot, SeatCommand, SeatRefusal as GuestSeatRefusal, SeatStage, SeatWitness, SupervisorTestimony, Tokens,
+} from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+
+export type { ConfirmedSeatRoot, SeatCommand, SeatStage, SeatWitness };
 import type { MachineRegistration } from "../../access-broker/src/machines.ts";
 import type { CONFIDENTIAL_INPUT_COGNITION } from "./constants.ts";
 
@@ -102,19 +106,7 @@ export type SeatConveyance = {
   machineReservation: string;
   selection: { workspaceId: string; branchName: string; preparationIdentity: string; roots: SeatSelectionRoot[] };
 };
-export type SeatStage = "conveying" | "materializing" | "seated" | "refused" | "concluded";
-export type SeatRefusal =
-  | "source-credential-absent" | "source-unavailable" | "placement-divergent" | "editor-unready" | "machine-unavailable";
-export type ConfirmedSeatRoot = { path: string; baseIdentity: string; remote: string };
-export type SeatWitness = {
-  seatId: string;
-  epoch: number;
-  stage: SeatStage;
-  at: string;
-  coordinate: string | null;
-  roots: ConfirmedSeatRoot[];
-  refusal: SeatRefusal | null;
-};
+export type SeatRefusal = GuestSeatRefusal | "machine-unavailable";
 export type SeatObservation = {
   seatId: string;
   epoch: number;
@@ -125,17 +117,9 @@ export type SeatObservation = {
   coordinate?: string;
   roots?: ConfirmedSeatRoot[];
 };
-export type SeatCommand = {
-  version: 1;
-  commandId: string;
-  kind: "workspace-seat";
-  seatId: string;
-  epoch: number;
-  principalId: string;
-  workspaceId: string;
-  roots: Array<Omit<SeatSelectionRoot, "trackedBranch">>;
+export type SeatRecord = {
+  epoch: number; machineKey: string; taskId: string; environmentPublicKey?: string; observed?: SeatStage; settled?: true;
 };
-export type SeatRecord = { epoch: number; machineKey: string; taskId: string; observed?: SeatStage; settled?: true };
 
 export type CustodianState = {
   attested: Record<string, AttestedSample>;
