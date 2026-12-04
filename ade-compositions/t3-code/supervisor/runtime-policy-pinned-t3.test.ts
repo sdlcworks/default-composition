@@ -307,7 +307,7 @@ test("member escalation above Auto is refused by the editor, and a legacy full-a
     });
     const turn = await member.call("orchestration.dispatchCommand", {
       type: "message.dispatch", createdBy: "user", creationSource: "web", commandId: "turn-" + randomUUID(), threadId: memberThread,
-      messageId: randomUUID(), text: "run the tests", attachments: [],
+      messageId: randomUUID(), text: "run the tests", attachments: [], dispatchMode: { type: "start_immediately" },
     });
     const settings = await member.call("server.updateSettings", { patch: { defaultRuntimeMode: "full-access" } });
     const evidence = {
