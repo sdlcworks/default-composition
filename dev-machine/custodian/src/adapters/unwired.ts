@@ -1,6 +1,7 @@
 import {
   PortUnwired, type CodeHostFacetSource, type CompositionSource, type CustodyWatcher, type EntitlementReader, type MemberActSource,
-  type PairingConveyor, type Ports, type PresencePublisher, type RunAddressSource, type TaskCustody, type UsageAttestor,
+  type PairingConveyor, type Ports, type PresencePublisher, type RunAddressSource, type SeatConveyanceSource, type SeatObserver,
+  type TaskCustody, type UsageAttestor,
 } from "../ports.ts";
 
 abstract class UnwiredPort {
@@ -60,8 +61,19 @@ export class UnwiredCodeHostFacetSource extends UnwiredPort implements CodeHostF
   async fetch() { return this.refuse(); }
 }
 
+export class UnwiredSeatConveyanceSource extends UnwiredPort implements SeatConveyanceSource {
+  readonly portName = "SeatConveyanceSource";
+  async pending() { return this.refuse(); }
+}
+
+export class UnwiredSeatObserver extends UnwiredPort implements SeatObserver {
+  readonly portName = "SeatObserver";
+  async observe() { return this.refuse(); }
+}
+
 export type PlatformPorts = Pick<Ports,
-  "entitlement" | "acts" | "composition" | "tasks" | "runAddresses" | "custody" | "presence" | "pairing" | "usage" | "codeHost">;
+  "entitlement" | "acts" | "composition" | "tasks" | "runAddresses" | "custody" | "presence" | "pairing" | "usage" | "codeHost" |
+  "seats" | "seatObserver">;
 
 export function unwiredPlatformPorts(): PlatformPorts {
   return {
@@ -75,6 +87,8 @@ export function unwiredPlatformPorts(): PlatformPorts {
     pairing: new UnwiredPairingConveyor(),
     usage: new UnwiredUsageAttestor(),
     codeHost: new UnwiredCodeHostFacetSource(),
+    seats: new UnwiredSeatConveyanceSource(),
+    seatObserver: new UnwiredSeatObserver(),
   };
 }
 

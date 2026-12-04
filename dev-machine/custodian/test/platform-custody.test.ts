@@ -310,6 +310,7 @@ test("completes the first convergence tick and acknowledges pairing only after d
       entitlementRead,
       { method: "GET", path: pendingPath, response: success({ acts: [pairingAct], conductions: [] }) },
       { method: "GET", path: "/releases/composition-package-t3-code/designation", response: success(designated) },
+      { method: "GET", path: offeringPath + "/seats/pending", response: success({ seats: [] }) },
     ],
     [read({ machine_reservation: scopedReservation }, conduction("span-1", "running")), entitlementRead],
     [withdrawal, { method: "GET", path: runAddressPath, response: success({ address }) }],

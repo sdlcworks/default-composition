@@ -5,10 +5,11 @@ import { assertPortsWired } from "./adapters/unwired.ts";
 import { PAIRING_TTL_SECONDS } from "./constants.ts";
 import { commandReceiptKey, decide, keyOf, latestSpan, machineForAct } from "./decide.ts";
 import type {
-  Action, Allocation, CustodianState, MachineIdentity, MachineView, Outcome, SpanView, World,
+  Action, Allocation, CustodianState, MachineIdentity, MachineView, Outcome, SeatConveyance, SpanView, World,
 } from "./model.ts";
 import { sha256hex } from "./names.ts";
 import { PortRefusal, PortUnwired, type Ports } from "./ports.ts";
+import { conveySeat, observeSeat } from "./seats.ts";
 
 type Report = (event: string) => void;
 type SaveState = (patch: Partial<CustodianState>) => Promise<void>;
@@ -31,8 +32,15 @@ export async function readWorld(
 ): Promise<World> {
   assertPortsWired(ports);
   const nowMs = ports.clock.now();
-  const [allocations, acts, composition, state] = await Promise.all([
+  const [allocations, acts, composition, state, seats] = await Promise.all([
     ports.entitlement.approvedAllocations(), ports.acts.pending(), ports.composition.current(), ports.state.read(),
+    ports.seats.pending().then(
+      (pending): { pending: SeatConveyance[]; unavailable?: string } => ({ pending }),
+      (error: unknown) => {
+        if (error instanceof PortUnwired) throw error;
+        return { pending: [], unavailable: error instanceof PortRefusal ? error.kind : "transport" };
+      },
+    ),
   ]);
   const known = new Map(Object.entries(state.machines));
   const approved = new Map(allocations.map(allocation => [keyOf(allocation), allocation]));
@@ -74,7 +82,7 @@ export async function readWorld(
 
   return {
     nowMs, allocations, acts, withdrawnPrincipals: [], composition, state, machines: Object.fromEntries(entries),
-    retireSignals: [], ...options,
+    retireSignals: [], seats: seats.pending, ...(seats.unavailable && { seatsUnavailable: seats.unavailable }), ...options,
   };
 }
 
@@ -276,6 +284,12 @@ async function execute(ports: Ports, world: World, save: SaveState, action: Acti
       }
       return;
     }
+    case "ConveySeat":
+      await conveySeat(ports, world, save, action, report);
+      return;
+    case "ObserveSeat":
+      await observeSeat(ports, world, save, action, report);
+      return;
     case "SendCommand": {
       const receipt = commandReceiptKey(action.taskId, action.command.commandId);
       if (!state.sentCommands[receipt]) {
@@ -319,6 +333,7 @@ export async function converge(ports: Ports, world: World, report: Report = () =
     }
   }
   if (observed) await save({ machines, lastAddress });
+  if (world.seatsUnavailable) report("custodian-seats-unavailable:" + world.seatsUnavailable);
 
   const blocked = new Set<string>();
   for (const action of decide(world)) {

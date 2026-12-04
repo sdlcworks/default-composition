@@ -3,7 +3,8 @@ import type { Command, SupervisorTestimony } from "../../../ade-compositions/t3-
 import type { MachineRegistration } from "../../access-broker/src/machines.ts";
 import { emptyState } from "../src/model.ts";
 import type {
-  Allocation, CognitionUsageFact, CompositionRelease, LaneAddress, MemberAct, Outcome, Presence, SpanView, World,
+  Allocation, CognitionUsageFact, CompositionRelease, LaneAddress, MemberAct, Outcome, Presence, SeatCommand, SeatObservation,
+  SpanView, World,
 } from "../src/model.ts";
 import { machineKey, reservationKey } from "../src/names.ts";
 import { PortRefusal, type PairingConveyor, type Ports } from "../src/ports.ts";
@@ -75,7 +76,8 @@ export function fakes(view = world()) {
   const registrations: MachineRegistration[] = [];
   const published: Presence[] = [];
   const facts: CognitionUsageFact[] = [];
-  const commands: Command[] = [];
+  const commands: Array<Command | SeatCommand> = [];
+  const observations: SeatObservation[] = [];
   const acknowledgements: Array<{ actId: string; outcome: Outcome }> = [];
   const delivered: Array<Parameters<PairingConveyor["deliver"]>[0]> = [];
   const pairing = new Map<string, Uint8Array>();
@@ -138,11 +140,13 @@ export function fakes(view = world()) {
     usage: { async attest(fact) { facts.push(fact); } },
     custody: { async retireSignals() { return view.retireSignals; } },
     codeHost: { async fetch() { throw new PortRefusal("connection-absent"); } },
+    seats: { async pending() { return view.seats ?? []; } },
+    seatObserver: { async observe(_seatId, observation) { observations.push(observation); } },
     clock: { now: () => view.nowMs },
     state: {
       async read() { return structuredClone(persisted); },
       async write(state) { persisted = structuredClone(state); },
     },
   };
-  return { ports, calls, registrations, published, facts, commands, acknowledgements, delivered, pairing };
+  return { ports, calls, registrations, published, facts, commands, observations, acknowledgements, delivered, pairing };
 }

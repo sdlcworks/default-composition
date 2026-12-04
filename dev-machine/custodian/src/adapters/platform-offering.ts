@@ -49,9 +49,32 @@ const pairingReceiptSchema = z.strictObject({});
 const codeHostFacetSchema = z.strictObject({ sealed: z.unknown(), expiresAt: timestamp });
 const CODE_HOST_FACET_ROUTE = "/code-host-facet";
 const usageReceiptSchema = z.object({ fact_id: textField });
+const seatConveyanceSchema = z.strictObject({
+  seats: z.array(z.strictObject({
+    seatId: textField,
+    epoch: z.number().int().min(1),
+    workspaceId: textField,
+    principalId: textField,
+    machineReservation: textField,
+    selection: z.strictObject({
+      workspaceId: textField,
+      branchName: textField,
+      preparationIdentity: z.string(),
+      roots: z.array(z.strictObject({
+        path: textField,
+        provider: z.literal("github"),
+        owner: textField,
+        repository: textField,
+        trackedBranch: z.string(),
+        revision: textField,
+      })).min(1),
+    }),
+  })),
+});
+const seatObserveReceiptSchema = z.object({}).passthrough();
 
 export function platformOffering(http: PlatformHttp, scope: OfferingScope): Pick<PlatformPorts,
-  "acts" | "runAddresses" | "custody" | "presence" | "pairing" | "usage" | "codeHost"> {
+  "acts" | "runAddresses" | "custody" | "presence" | "pairing" | "usage" | "codeHost" | "seats" | "seatObserver"> {
   const path = "/organizations/" + encodeURIComponent(scope.organizationId) +
     "/dev-environment/offerings/" + encodeURIComponent(scope.componentName);
 
@@ -117,6 +140,18 @@ export function platformOffering(http: PlatformHttp, scope: OfferingScope): Pick
     usage: {
       async attest(fact) {
         await http.intent(path + "/cognition-usage/attest", usageReceiptSchema, fact);
+      },
+    },
+    seats: {
+      async pending() {
+        const { seats } = await http.intent(path + "/seats/pending", seatConveyanceSchema);
+        if (seats.some(seat => seat.selection.workspaceId !== seat.workspaceId)) throw new PortRefusal("seat-conveyance-invalid");
+        return seats;
+      },
+    },
+    seatObserver: {
+      async observe(seatId, observation) {
+        await http.intent(path + "/seats/" + encodeURIComponent(seatId) + "/observe", seatObserveReceiptSchema, observation);
       },
     },
   };
