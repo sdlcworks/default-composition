@@ -19,6 +19,7 @@ export const MAX_SEAT_WITNESSES = 64;
 export const SEAT_STAGE_TIMEOUT_MS = 600_000;
 export const SEAT_COORDINATE_PATTERN = /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\/?$/;
 export const MAX_SEAT_COORDINATE_BYTES = 512;
+export const MAX_SEAT_BRANCH_LENGTH = 255;
 export const SEAT_STAGES = ["conveying", "materializing", "seated", "refused", "concluded"] as const;
 export const SEAT_REFUSALS = ["source-credential-absent", "source-unavailable", "placement-divergent", "editor-unready"] as const;
 export const MAX_SEALED_BYTES = 65536;
@@ -37,11 +38,12 @@ export type Command = CommandIdentity & (
   | { kind: typeof RETIRE_CODE_HOST_COMMAND_KIND; principalId: string; reason?: "connection-expired" }
   | {
     kind: typeof SEAT_COMMAND_KIND; seatId: string; epoch: number; principalId: string; workspaceId: string; roots: SeatRoot[];
-    environmentPublicKey: string;
+    environmentPublicKey: string; branch?: SeatBranch;
   }
 );
 export type SeatCommand = Extract<Command, { kind: typeof SEAT_COMMAND_KIND }>;
-export type SeatRoot = { path: string; provider: "github"; owner: string; repository: string; revision: string };
+export type SeatRoot = { path: string; provider: "github"; owner: string; repository: string; revision: string; trackedBranch?: string };
+export type SeatBranch = { title: string; system: string };
 export type SeatStage = typeof SEAT_STAGES[number];
 export type SeatRefusal = typeof SEAT_REFUSALS[number];
 export type ConfirmedSeatRoot = { path: string; baseIdentity: string; remote: string };
@@ -221,11 +223,22 @@ export function isSeatCoordinate(value: unknown): value is string {
 
 function seatRoots(value: unknown): boolean {
   return Array.isArray(value) && value.length >= 1 && value.length <= MAX_SEAT_ROOTS &&
-    value.every(root => check(root, ["path", "provider", "owner", "repository", "revision"], row =>
+    value.every(root => check(root, [
+      "path", "provider", "owner", "repository", "revision", ...(isRecord(root) && Object.hasOwn(root, "trackedBranch") ? ["trackedBranch"] : []),
+    ], row =>
       seatPath(row.path) && row.provider === "github" && repositoryName(row.owner) &&
-      repositoryName(row.repository) && matches(REVISION, row.revision))) &&
+      repositoryName(row.repository) && matches(REVISION, row.revision) &&
+      (!Object.hasOwn(row, "trackedBranch") || branchText(row.trackedBranch, 1)))) &&
     new Set(value.map(root => root.path)).size === value.length &&
     value.every(root => value.every(other => other === root || !other.path.startsWith(root.path + "/")));
+}
+
+function branchText(value: unknown, minimum: number): value is string {
+  return typeof value === "string" && value.length >= minimum && value.length <= MAX_SEAT_BRANCH_LENGTH && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+function seatBranch(value: unknown): boolean {
+  return hasKeys(value, ["title", "system"]) && branchText(value.title, 0) && branchText(value.system, 1);
 }
 
 function seatWitness(value: unknown): boolean {
@@ -251,6 +264,10 @@ export function parseCommand(value: unknown): Command {
   if (value.kind === CODE_HOST_FACET_COMMAND_KIND && Object.hasOwn(value, "defaultForMachineUser")) {
     if (value.defaultForMachineUser !== true || !principal(value.principalId)) throw new ProtocolError("command-malformed");
     fields.push("defaultForMachineUser");
+  }
+  if (value.kind === SEAT_COMMAND_KIND && Object.hasOwn(value, "branch")) {
+    if (!seatBranch(value.branch)) throw new ProtocolError("command-malformed");
+    fields.push("branch");
   }
   if (value.kind === RETIRE_CODE_HOST_COMMAND_KIND && Object.hasOwn(value, "reason")) {
     if (value.reason !== "connection-expired") throw new ProtocolError("command-malformed");

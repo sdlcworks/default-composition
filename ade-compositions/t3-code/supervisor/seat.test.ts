@@ -11,40 +11,89 @@ import { dispatch, type CommandContext } from "./commands.ts";
 import { generateEnvironmentKey } from "./pairing/seal.ts";
 import { parseCommand, SEAT_COORDINATE_PATTERN, type SeatCommand, type SeatWitness } from "./protocol.ts";
 import { SeatKeeper } from "./seat/keeper.ts";
-import { chooseModelSelection, seatLaunchCommandId, seatThreadId, type RpcSocket } from "./seat/register.ts";
+import { chooseModelSelection, seatBranchCommandId, seatLaunchCommandId, seatThreadId, type RpcSocket } from "./seat/register.ts";
 import { readSeatState, writeSeatState } from "./seat/state.ts";
 import { TestimonyState } from "./testimony.ts";
 
 const seatId = "5f0c7a52-3c1e-4c55-9d8e-1a2b3c4d5e6f";
 const workspaceId = "0d6f8f4e-7b1a-4d8c-9a3e-6f5e4d3c2b1a";
-const revision = "a".repeat(40);
 const environmentId = "9a3409d8-0000-4000-8000-000000000001";
 const projectId = "5997e86e-32ca-444d-a183-35bfb918c191";
 const now = Date.parse("2026-12-04T12:00:00Z");
 const at = () => new Date(now).toISOString();
 const conductionKey = generateEnvironmentKey().publicKey;
 const successorKey = generateEnvironmentKey().publicKey;
-const WRITES = new Set(["clone", "checkout", "reset", "clean", "rm", "fetch", "pull"]);
+const WRITES = new Set(["clone", "init", "checkout", "reset", "clean", "rm", "fetch", "pull", "update-ref", "branch", "switch"]);
+const REMOTE = "https://github.com/acme/app";
+const title = "feat/coffee-subscription";
+const system = "feat-coffee-subscription-" + workspaceId;
+
+const originRoot = await mkdtemp(join(tmpdir(), "seat-origin-"));
+process.on("exit", () => execFileSync("rm", ["-rf", originRoot]));
+const gitEnv = {
+  ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_AUTHOR_NAME: "member", GIT_AUTHOR_EMAIL: "member@example.test", GIT_COMMITTER_NAME: "member", GIT_COMMITTER_EMAIL: "member@example.test",
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "url." + join(originRoot, "app.git") + ".insteadOf", GIT_CONFIG_VALUE_0: REMOTE + ".git",
+  GIT_CONFIG_KEY_1: "protocol.file.allow", GIT_CONFIG_VALUE_1: "always",
+};
+function realGit(args: string[], cwd?: string): string {
+  return execFileSync("git", args, { encoding: "utf8", env: gitEnv, cwd, stdio: ["ignore", "pipe", "pipe"] });
+}
+const authoring = join(originRoot, "authoring");
+realGit(["init", "--quiet", "--initial-branch=main", authoring]);
+await writeFile(join(authoring, "file.txt"), "retained\n");
+realGit(["-C", authoring, "add", "file.txt"]);
+realGit(["-C", authoring, "commit", "--quiet", "-m", "retained"]);
+const revision = realGit(["-C", authoring, "rev-parse", "HEAD"]).trim();
+await writeFile(join(authoring, "file.txt"), "advanced\n");
+realGit(["-C", authoring, "commit", "--quiet", "-am", "advanced"]);
+const advanced = realGit(["-C", authoring, "rev-parse", "HEAD"]).trim();
+realGit(["clone", "--quiet", "--bare", authoring, join(originRoot, "app.git")]);
 
 function seatCommand(overrides: Partial<SeatCommand> = {}): SeatCommand {
   return {
     version: 1, commandId: seatId + "-1", kind: "workspace-seat", seatId, epoch: 1, principalId: "principal", workspaceId,
-    roots: [{ path: "main/app", provider: "github", owner: "acme", repository: "app", revision }],
-    environmentPublicKey: conductionKey,
+    roots: [{ path: "main/app", provider: "github", owner: "acme", repository: "app", revision, trackedBranch: "main" }],
+    environmentPublicKey: conductionKey, branch: { title, system },
     ...overrides,
   };
 }
 
-type FakeRepo = { head: string; origin: string };
-type EditorState = { projects: Array<Record<string, unknown>>; launches: Map<string, string> };
+function legacyCommand(overrides: Partial<SeatCommand> = {}): SeatCommand {
+  const { branch: _branch, ...command } = seatCommand(overrides);
+  return { ...command, roots: command.roots.map(({ trackedBranch: _tracked, ...root }) => root) };
+}
 
-async function repo(dir: string): Promise<FakeRepo | null> {
+function head(dir: string): string {
+  return realGit(["-C", dir, "rev-parse", "HEAD"]).trim();
+}
+
+function branchOf(dir: string): string | null {
   try {
-    return JSON.parse(await readFile(join(dir, ".fake-git.json"), "utf8"));
+    return realGit(["-C", dir, "symbolic-ref", "--quiet", "--short", "HEAD"]).trim();
   } catch {
     return null;
   }
 }
+
+function upstreamOf(dir: string): string | null {
+  try {
+    return realGit(["-C", dir, "rev-parse", "--abbrev-ref", "@{upstream}"]).trim();
+  } catch {
+    return null;
+  }
+}
+
+async function placeExisting(dir: string, options: { origin?: string; at?: string } = {}): Promise<void> {
+  await mkdir(join(dir, ".."), { recursive: true });
+  realGit(["init", "--quiet", "--", dir]);
+  realGit(["-C", dir, "remote", "add", "origin", options.origin ?? REMOTE + ".git"]);
+  realGit(["-C", dir, "fetch", "--quiet", "origin"]);
+  realGit(["-C", dir, "checkout", "--quiet", "--detach", options.at ?? revision]);
+}
+
+type EditorState = { projects: Array<Record<string, unknown>>; launches: Map<string, string>; branches: Map<string, string | null> };
 
 async function fixture(options: {
   credential?: CredentialStanding | CredentialStanding[];
@@ -67,7 +116,7 @@ async function fixture(options: {
   const witnesses: SeatWitness[] = [];
   const credentials = [options.credential ?? "configured"].flat();
   const editorState: EditorState = options.editorState ?? {
-    projects: options.projectsAt?.(join(home, "workspaces", workspaceId, "main", "app")) ?? [], launches: new Map(),
+    projects: options.projectsAt?.(join(home, "workspaces", workspaceId, "main", "app")) ?? [], launches: new Map(), branches: new Map(),
   };
   const keeper = new SeatKeeper({
     stateDir, environmentPublicKey: options.key ?? conductionKey, now: () => now, witness: witness => witnesses.push(structuredClone(witness)), report: () => undefined,
@@ -79,24 +128,12 @@ async function fixture(options: {
       },
       async git(args, _timeout, principal) {
         git.push({ args, ...(principal !== undefined && { principal }) });
-        if (args[0] === "clone") {
-          if (options.cloneFails) throw new Error("supervisor-executable-failed");
-          const target = args.at(-1)!;
-          await mkdir(target);
-          await writeFile(join(target, ".fake-git.json"), JSON.stringify({ head: "", origin: args.at(-2) }));
-          return "";
+        if (principal !== undefined && options.cloneFails) throw new Error("supervisor-executable-failed");
+        try {
+          return realGit(args);
+        } catch {
+          throw new Error("supervisor-executable-failed");
         }
-        const dir = args[1];
-        const state = await repo(dir);
-        if (!state) throw new Error("supervisor-executable-failed");
-        if (args[2] === "checkout") {
-          await writeFile(join(dir, ".fake-git.json"), JSON.stringify({ ...state, head: args.at(-1) }));
-          return "";
-        }
-        if (args.includes("--show-prefix")) return "\n";
-        if (args.includes("get-url")) return state.origin + "\n";
-        if (args.includes("--verify")) return state.head + "\n";
-        throw new Error("unexpected-git");
       },
       async credential() {
         return credentials.length > 1 ? credentials.shift()! : credentials[0];
@@ -136,13 +173,28 @@ async function fixture(options: {
             let value: unknown;
             if (request.tag === "server.getConfig") {
               value = { providers: options.providers ?? [{ instanceId: "codex", enabled: true, status: "ready", models: [{ slug: "gpt-5", isDefault: true }] }], settings: {} };
+            } else if (request.tag === "orchestration.dispatchCommand") {
+              const recorded = editorState.branches.get(request.payload.threadId) ?? null;
+              if (request.payload.expectedBranch !== recorded) {
+                setImmediate(() => emit("message", { data: JSON.stringify({ _tag: "Exit", requestId: request.id, exit: { _tag: "Failure", cause: {} } }) }));
+                return;
+              }
+              editorState.branches.set(request.payload.threadId, request.payload.branch);
+              value = { sequence: 2 };
             } else {
               const known = editorState.launches.get(request.payload.commandId);
               const threadId = known ?? request.payload.threadId;
               editorState.launches.set(request.payload.commandId, threadId);
+              if (known === undefined) editorState.branches.set(threadId, request.payload.workspaceStrategy.branch ?? null);
               value = {
                 threadId, resumed: known !== undefined,
-                projection: { thread: { id: threadId, projectId: request.payload.projectId, deletedAt: options.threadDeleted ? at() : null, archivedAt: null }, runs: [] },
+                projection: {
+                  thread: {
+                    id: threadId, projectId: request.payload.projectId, branch: editorState.branches.get(threadId) ?? null,
+                    deletedAt: options.threadDeleted ? at() : null, archivedAt: null,
+                  },
+                  runs: [],
+                },
               };
             }
             setImmediate(() => emit("message", { data: JSON.stringify({ _tag: "Exit", requestId: request.id, exit: { _tag: "Success", value } }) }));
@@ -159,12 +211,14 @@ async function fixture(options: {
   };
   const placement = join(home, "workspaces", workspaceId, "main", "app");
   const cleanup = async () => { await rm(home, { recursive: true, force: true }); await rm(stateDir, { recursive: true, force: true }); };
-  return { home, stateDir, git, t3, requests, witnesses, run, placement, cleanup, keeper, editorState };
+  const writes = () => git.filter(call => WRITES.has(call.args[0]) || WRITES.has(call.args[2]));
+  return { home, stateDir, git, t3, requests, witnesses, run, placement, cleanup, keeper, editorState, writes };
 }
 
 test("parses a well-formed workspace-seat command and refuses unsafe or malformed fields", () => {
   const command = seatCommand();
   assert.deepEqual(parseCommand(command), command);
+  assert.deepEqual(parseCommand(legacyCommand()), legacyCommand());
   const root = command.roots[0];
   for (const bad of [
     { ...command, roots: [{ ...root, path: "../outside" }] },
@@ -175,6 +229,8 @@ test("parses a well-formed workspace-seat command and refuses unsafe or malforme
     { ...command, roots: [{ ...root, owner: "acme/evil" }] },
     { ...command, roots: [{ ...root, repository: ".." }] },
     { ...command, roots: [{ ...root, provider: "gitlab" }] },
+    { ...command, roots: [{ ...root, trackedBranch: "" }] },
+    { ...command, roots: [{ ...root, trackedBranch: "main\n" }] },
     { ...command, roots: [root, { ...root, path: "main/app/nested" }] },
     { ...command, roots: Array.from({ length: 17 }, (_, i) => ({ ...root, path: "r" + i })) },
     { ...command, roots: [] },
@@ -183,26 +239,34 @@ test("parses a well-formed workspace-seat command and refuses unsafe or malforme
     { ...command, seatId: "not-a-uuid", commandId: "not-a-uuid-1" },
     { ...command, principalId: "a b" },
     { ...command, environmentPublicKey: "not-a-key" },
+    { ...command, branch: { title } },
+    { ...command, branch: { title, system: "" } },
+    { ...command, branch: { title: "a\u0000b", system } },
+    { ...command, branch: { title: "x".repeat(256), system } },
+    { ...command, branch: { title, system, extra: true } },
     { ...command, extra: true },
   ]) {
     assert.throws(() => parseCommand(bad), /command-malformed/);
   }
 });
 
-test("fresh placement clones under the holder's code-host principal and checks out the exact revision", async () => {
+test("fresh placement fetches under the holder's principal and places the exact revision on the workspace's own branch", async () => {
   const seat = await fixture();
   try {
     const witness = await seat.run();
     assert.deepEqual(seat.witnesses.map(entry => entry.stage), ["conveying", "materializing", "seated"]);
     assert.equal(witness.refusal, null);
-    assert.deepEqual(witness.roots, [{ path: "main/app", baseIdentity: revision, remote: "https://github.com/acme/app" }]);
-    const clone = seat.git.find(call => call.args[0] === "clone")!;
-    assert.deepEqual(clone.args.slice(0, 5), ["clone", "--quiet", "--no-checkout", "--", "https://github.com/acme/app.git"]);
-    assert.equal(clone.principal, "principal");
-    assert(!clone.args.at(-1)!.startsWith(join(seat.home, "workspaces", workspaceId)));
-    assert(seat.git.some(call => call.args.join(" ").endsWith("checkout --quiet --detach " + revision)));
+    assert.deepEqual(witness.roots, [{ path: "main/app", baseIdentity: revision, remote: REMOTE }]);
+    const fetches = seat.git.filter(call => call.args.includes("fetch"));
+    assert.deepEqual(fetches.map(call => call.principal), ["principal"]);
     assert.equal(seat.git.filter(call => call.principal !== undefined).length, 1);
-    assert.deepEqual(await repo(seat.placement), { head: revision, origin: "https://github.com/acme/app.git" });
+    assert(!seat.git.find(call => call.args[0] === "init")!.args.at(-1)!.startsWith(join(seat.home, "workspaces", workspaceId)));
+    assert(seat.git.some(call => call.args.join(" ").endsWith("switch --quiet --no-track -c " + title + " " + revision)));
+    assert.equal(head(seat.placement), revision);
+    assert.equal(branchOf(seat.placement), title);
+    assert.equal(upstreamOf(seat.placement), null);
+    assert.equal(realGit(["-C", seat.placement, "for-each-ref", "--format=%(refname)", "refs/heads"]).trim(), "refs/heads/" + title);
+    assert.equal(realGit(["-C", seat.placement, "config", "--local", "--get", "remote.origin.url"]).trim(), REMOTE + ".git");
     assert.deepEqual(await readdir(join(seat.home, "workspaces", ".seat-staging")), []);
     assert.deepEqual((await readSeatState(seat.stateDir, seatId))?.materialized, { "main/app": revision });
   } finally {
@@ -210,7 +274,7 @@ test("fresh placement clones under the holder's code-host principal and checks o
   }
 });
 
-test("registers the placement in T3 through an idle launch and reports the coordinate", async () => {
+test("registers the placement in T3 through an idle launch naming the checkout's branch", async () => {
   const seat = await fixture();
   try {
     const witness = await seat.run();
@@ -227,10 +291,62 @@ test("registers the placement in T3 through an idle launch and reports the coord
     assert.deepEqual(launch, {
       commandId: seatLaunchCommandId(seatId), threadId, projectId, title: "app",
       modelSelection: { instanceId: "codex", model: "gpt-5" }, runtimeMode: "approval-required", interactionMode: "default",
-      workspaceStrategy: { type: "root" },
+      workspaceStrategy: { type: "root", branch: title },
     });
     assert(!Object.hasOwn(launch, "initialMessage"));
+    assert.equal(seat.editorState.branches.get(threadId), title);
   } finally {
+    await seat.cleanup();
+  }
+});
+
+test("a title git refuses or that names the tracked parent falls back to the workspace's system branch, never a coerced title", async () => {
+  for (const unsafe of ["feat..coffee", "-c core.hooksPath=/tmp", "main", "@{-1}", "feat/coffee.lock", "HEAD", "with space", ""]) {
+    const seat = await fixture();
+    try {
+      const witness = await seat.run(seatCommand({ branch: { title: unsafe, system } }));
+      assert.equal(witness.stage, "seated", unsafe);
+      assert.equal(branchOf(seat.placement), system, unsafe);
+      assert.equal(upstreamOf(seat.placement), null);
+      assert.equal(realGit(["-C", seat.placement, "for-each-ref", "--format=%(refname)", "refs/heads"]).trim(), "refs/heads/" + system);
+      assert.equal(seat.editorState.branches.get(seatThreadId(seatId)), system);
+    } finally {
+      await seat.cleanup();
+    }
+  }
+});
+
+test("a command without branch names keeps the detached placement of an older custodian", async () => {
+  const seat = await fixture();
+  try {
+    const witness = await seat.run(legacyCommand());
+    assert.equal(witness.stage, "seated");
+    assert.equal(branchOf(seat.placement), null);
+    assert.equal(head(seat.placement), revision);
+    assert.deepEqual((seat.requests[1].payload as { workspaceStrategy: unknown }).workspaceStrategy, { type: "root" });
+  } finally {
+    await seat.cleanup();
+  }
+});
+
+test("a retained revision no branch still reaches is fetched by identity", async () => {
+  const seat = await fixture();
+  const orphanSource = await mkdtemp(join(tmpdir(), "seat-orphan-"));
+  let retained = "";
+  try {
+    realGit(["init", "--quiet", "--initial-branch=orphan", orphanSource]);
+    await writeFile(join(orphanSource, "file.txt"), "retained elsewhere\n");
+    realGit(["-C", orphanSource, "add", "file.txt"]);
+    realGit(["-C", orphanSource, "commit", "--quiet", "-m", "retained elsewhere"]);
+    retained = head(orphanSource);
+    realGit(["-C", join(originRoot, "app.git"), "fetch", "--quiet", orphanSource, "orphan:refs/sdlc-retained/" + retained]);
+    const witness = await seat.run(seatCommand({ roots: [{ ...seatCommand().roots[0], revision: retained }] }));
+    assert.equal(witness.stage, "seated");
+    assert.equal(head(seat.placement), retained);
+    assert.equal(branchOf(seat.placement), title);
+  } finally {
+    if (retained) realGit(["-C", join(originRoot, "app.git"), "update-ref", "-d", "refs/sdlc-retained/" + retained]);
+    await rm(orphanSource, { recursive: true, force: true });
     await seat.cleanup();
   }
 });
@@ -253,13 +369,14 @@ test("an existing project is reused, not added again", async () => {
 test("existing foreign placement is refused as placement-divergent and left untouched", async () => {
   const seat = await fixture();
   try {
-    await mkdir(seat.placement, { recursive: true });
-    await writeFile(join(seat.placement, ".fake-git.json"), JSON.stringify({ head: "b".repeat(40), origin: "https://github.com/acme/app.git" }));
+    await placeExisting(seat.placement, { at: advanced });
     await writeFile(join(seat.placement, "work.txt"), "member work");
     const witness = await seat.run();
     assert.deepEqual({ stage: witness.stage, refusal: witness.refusal, coordinate: witness.coordinate }, { stage: "refused", refusal: "placement-divergent", coordinate: null });
-    assert(!seat.git.some(call => WRITES.has(call.args[0]) || WRITES.has(call.args[2])));
+    assert.deepEqual(seat.writes(), []);
     assert.equal(await readFile(join(seat.placement, "work.txt"), "utf8"), "member work");
+    assert.equal(branchOf(seat.placement), null);
+    assert.equal(head(seat.placement), advanced);
     assert.deepEqual(seat.t3, []);
   } finally {
     await seat.cleanup();
@@ -269,34 +386,83 @@ test("existing foreign placement is refused as placement-divergent and left unto
 test("a placement whose origin differs is refused even at the requested revision", async () => {
   const seat = await fixture();
   try {
-    await mkdir(seat.placement, { recursive: true });
-    await writeFile(join(seat.placement, ".fake-git.json"), JSON.stringify({ head: revision, origin: "https://github.com/other/app.git" }));
+    await placeExisting(seat.placement);
+    realGit(["-C", seat.placement, "remote", "set-url", "origin", "https://github.com/other/app.git"]);
     assert.equal((await seat.run()).refusal, "placement-divergent");
+    assert.equal(branchOf(seat.placement), null);
+    assert.deepEqual(seat.writes(), []);
   } finally {
     await seat.cleanup();
   }
 });
 
-test("reseat keeps prior placement and reports its materialized base", async () => {
+test("reseat of an existing detached seat attaches the workspace branch at the member's own commit and keeps dirty files", async () => {
   const seat = await fixture();
   try {
-    await mkdir(seat.placement, { recursive: true });
-    await writeFile(join(seat.placement, ".fake-git.json"), JSON.stringify({ head: "c".repeat(40), origin: "https://github.com/acme/app" }));
-    const coordinate = "/" + environmentId + "/" + seatThreadId(seatId);
+    await placeExisting(seat.placement);
+    await writeFile(join(seat.placement, "file.txt"), "member commit\n");
+    realGit(["-C", seat.placement, "commit", "--quiet", "-am", "member commit"]);
+    const memberCommit = head(seat.placement);
+    await writeFile(join(seat.placement, "file.txt"), "member dirty edit\n");
+    await writeFile(join(seat.placement, "untracked.txt"), "untracked");
+    realGit(["-C", seat.placement, "add", "untracked.txt"]);
+    await writeSeatState(seat.stateDir, seatId, { epoch: 1, conduction: conductionKey, witness: null, materialized: { "main/app": revision } });
+    seat.editorState.launches.set(seatLaunchCommandId(seatId), seatThreadId(seatId));
+    seat.editorState.branches.set(seatThreadId(seatId), null);
+    const witness = await seat.run(seatCommand({ epoch: 2, commandId: seatId + "-2" }));
+    assert.equal(witness.stage, "seated");
+    assert.equal(witness.coordinate, "/" + environmentId + "/" + seatThreadId(seatId));
+    assert.deepEqual(witness.roots, [{ path: "main/app", baseIdentity: revision, remote: REMOTE }]);
+    assert.equal(branchOf(seat.placement), title);
+    assert.equal(head(seat.placement), memberCommit);
+    assert.equal(upstreamOf(seat.placement), null);
+    assert.equal(await readFile(join(seat.placement, "file.txt"), "utf8"), "member dirty edit\n");
+    assert.equal(realGit(["-C", seat.placement, "status", "--porcelain"]), " M file.txt\nA  untracked.txt\n");
+    assert.deepEqual(seat.writes().map(call => call.args.slice(2)), [["switch", "--quiet", "--no-track", "-c", title]]);
+    assert.deepEqual(seat.requests.map(request => request.tag), ["server.getConfig", "orchestration.launchThread", "orchestration.dispatchCommand"]);
+    assert.deepEqual(seat.requests[2].payload, {
+      type: "thread.metadata.update", commandId: seatBranchCommandId(seatId, null, title), threadId: seatThreadId(seatId),
+      branch: title, expectedBranch: null,
+    });
+    assert.equal(seat.editorState.branches.get(seatThreadId(seatId)), title);
+  } finally {
+    await seat.cleanup();
+  }
+});
+
+test("reseat never switches away from a branch the member checked out or moves an existing branch", async () => {
+  const seat = await fixture();
+  try {
+    await placeExisting(seat.placement);
+    realGit(["-C", seat.placement, "switch", "--quiet", "-c", "member/own"]);
+    await writeFile(join(seat.placement, "file.txt"), "dirty\n");
     await writeSeatState(seat.stateDir, seatId, { epoch: 1, conduction: conductionKey, witness: null, materialized: { "main/app": revision } });
     const witness = await seat.run(seatCommand({ epoch: 2, commandId: seatId + "-2" }));
     assert.equal(witness.stage, "seated");
-    assert.equal(witness.coordinate, coordinate);
-    assert.deepEqual(witness.roots, [{ path: "main/app", baseIdentity: revision, remote: "https://github.com/acme/app" }]);
-    assert(!seat.git.some(call => WRITES.has(call.args[0]) || WRITES.has(call.args[2])));
-    assert.deepEqual((seat.requests.at(-1)?.payload as { commandId: string }).commandId, seatLaunchCommandId(seatId));
+    assert.equal(branchOf(seat.placement), "member/own");
+    assert.deepEqual(seat.writes(), []);
+    assert.equal(seat.editorState.branches.get(seatThreadId(seatId)), "member/own");
   } finally {
     await seat.cleanup();
+  }
+  const moved = await fixture();
+  try {
+    await placeExisting(moved.placement);
+    realGit(["-C", moved.placement, "branch", "--no-track", title, advanced]);
+    await writeSeatState(moved.stateDir, seatId, { epoch: 1, conduction: conductionKey, witness: null, materialized: { "main/app": revision } });
+    const witness = await moved.run(seatCommand({ epoch: 2, commandId: seatId + "-2" }));
+    assert.equal(witness.stage, "seated");
+    assert.equal(branchOf(moved.placement), null);
+    assert.equal(head(moved.placement), revision);
+    assert.equal(realGit(["-C", moved.placement, "rev-parse", "refs/heads/" + title]).trim(), advanced);
+    assert.deepEqual(moved.writes(), []);
+  } finally {
+    await moved.cleanup();
   }
 });
 
 test("credential refusal is named source-credential-absent", async () => {
-  for (const [credential, cloneFails, expected, clones] of [
+  for (const [credential, cloneFails, expected, fetches] of [
     ["absent", false, "source-credential-absent", 0],
     ["withdrawn", false, "source-credential-absent", 0],
     [["configured", "expired"], true, "source-credential-absent", 1],
@@ -306,8 +472,9 @@ test("credential refusal is named source-credential-absent", async () => {
     try {
       const witness = await seat.run();
       assert.deepEqual({ stage: witness.stage, refusal: witness.refusal }, { stage: "refused", refusal: expected });
-      assert.equal(seat.git.filter(call => call.args[0] === "clone").length, clones);
+      assert.equal(seat.git.filter(call => call.args.includes("fetch")).length, fetches);
       assert(!existsSync(seat.placement));
+      assert.deepEqual(await readdir(join(seat.home, "workspaces", ".seat-staging")).catch(() => []), []);
       assert.deepEqual(seat.t3, []);
     } finally {
       await seat.cleanup();
@@ -330,7 +497,7 @@ test("same seatId and epoch is served once", async () => {
   }
 });
 
-test("an interrupted seat resumes from its persisted stage without duplicating the checkout or the thread", async () => {
+test("an interrupted seat resumes from its persisted stage without duplicating the checkout, the branch or the thread", async () => {
   const seat = await fixture();
   try {
     await writeSeatState(seat.stateDir, seatId, {
@@ -340,12 +507,30 @@ test("an interrupted seat resumes from its persisted stage without duplicating t
     await mkdir(join(seat.home, "workspaces", ".seat-staging", seatId + "-0", "checkout", "partial"), { recursive: true });
     const witness = await seat.run();
     assert.equal(witness.stage, "seated");
-    assert.equal(seat.git.filter(call => call.args[0] === "clone").length, 1);
+    assert.equal(seat.git.filter(call => call.args[0] === "init").length, 1);
     assert.deepEqual(await readdir(join(seat.home, "workspaces", ".seat-staging")), []);
+    assert.equal(branchOf(seat.placement), title);
     const resumed = await seat.run(seatCommand({ epoch: 2, commandId: seatId + "-2" }));
     assert.equal(resumed.coordinate, witness.coordinate);
     assert.equal(new Set(seat.editorState.launches.values()).size, 1);
-    assert.equal(seat.git.filter(call => call.args[0] === "clone").length, 1);
+    assert.equal(seat.git.filter(call => call.args[0] === "init").length, 1);
+    assert.equal(branchOf(seat.placement), title);
+    assert(!seat.requests.some(request => request.tag === "orchestration.dispatchCommand"));
+  } finally {
+    await seat.cleanup();
+  }
+});
+
+test("a crash after placement but before the seat recorded it converges on the placed branch", async () => {
+  const seat = await fixture();
+  try {
+    await seat.run();
+    await rm(join(seat.stateDir, "seats"), { recursive: true, force: true });
+    const before = seat.git.length;
+    const witness = await seat.run();
+    assert.equal(witness.stage, "seated");
+    assert.equal(branchOf(seat.placement), title);
+    assert(!seat.git.slice(before).some(call => WRITES.has(call.args[0]) || WRITES.has(call.args[2])));
   } finally {
     await seat.cleanup();
   }
@@ -359,7 +544,7 @@ test("a symlinked workspace root is never traversed", async () => {
     const witness = await seat.run();
     assert.equal(witness.refusal, "placement-divergent");
     assert.deepEqual(await readdir(outside), []);
-    assert(!seat.git.some(call => call.args[0] === "clone"));
+    assert(!seat.git.some(call => call.args[0] === "init" || call.args.includes("fetch")));
   } finally {
     await rm(outside, { recursive: true, force: true });
     await seat.cleanup();
@@ -443,7 +628,9 @@ test("a successor conduction on the retained disk re-proves the seat instead of 
     const original = await first.run();
     assert.equal(original.stage, "seated");
     await writeFile(join(first.placement, "edit.txt"), "member edit");
-    await writeFile(join(first.placement, ".fake-git.json"), JSON.stringify({ head: "d".repeat(40), origin: "https://github.com/acme/app.git" }));
+    realGit(["-C", first.placement, "add", "edit.txt"]);
+    realGit(["-C", first.placement, "commit", "--quiet", "-m", "member edit"]);
+    const memberCommit = head(first.placement);
 
     const successor = await fixture({ home: first.home, stateDir: first.stateDir, key: successorKey, editorState: first.editorState });
     assert.equal(successor.keeper.accept(seatCommand()), "seat-conduction-mismatch");
@@ -454,8 +641,10 @@ test("a successor conduction on the retained disk re-proves the seat instead of 
     assert.deepEqual(successor.witnesses.map(entry => entry.stage), ["conveying", "materializing", "seated"]);
     assert.equal(witness.coordinate, original.coordinate);
     assert.deepEqual(witness.roots, original.roots);
-    assert(!successor.git.some(call => WRITES.has(call.args[0]) || WRITES.has(call.args[2])));
+    assert.deepEqual(successor.writes(), []);
     assert(successor.git.some(call => call.args.includes("--verify")));
+    assert.equal(head(first.placement), memberCommit);
+    assert.equal(branchOf(first.placement), title);
     assert.deepEqual(successor.requests.map(request => request.tag), ["server.getConfig", "orchestration.launchThread"]);
     assert.equal(new Set(first.editorState.launches.values()).size, 1);
     assert.equal(await readFile(join(first.placement, "edit.txt"), "utf8"), "member edit");

@@ -15,6 +15,17 @@ selector through Nix evaluation. Adjust the CPU, memory and disk values in
 machine shape. The platform translates these task constraints into the EC2
 realization's constraints.
 
+## Check workspace seating against the pinned T3 release
+
+The seat test drives the real pinned `t3` executable and real git. Extract the
+`t3-pin.json` archive for the host platform, check its digest, then run:
+
+```sh
+SEAT_PINNED_T3=/absolute/path/to/t3 node --test ade-compositions/t3-code/supervisor/seat-pinned-t3.test.ts
+```
+
+Without `SEAT_PINNED_T3` the test is skipped.
+
 ## Build the composition package
 
 From the repository root, run the bundler with Node 22, Nix and GNU tar.

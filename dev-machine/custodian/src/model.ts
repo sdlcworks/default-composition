@@ -104,9 +104,9 @@ export type SeatConveyance = {
   workspaceId: string;
   principalId: string;
   machineReservation: string;
-  selection: { workspaceId: string; branchName: string; preparationIdentity: string; roots: SeatSelectionRoot[] };
+  selection: { workspaceId: string; branchName: string; title?: string; preparationIdentity: string; roots: SeatSelectionRoot[] };
 };
-export type SeatRefusal = GuestSeatRefusal | "machine-unavailable";
+export type SeatRefusal = GuestSeatRefusal | "machine-unavailable" | "machine-upgrade-required";
 export type SeatObservation = {
   seatId: string;
   epoch: number;

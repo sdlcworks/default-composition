@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { CredentialStanding } from "../code-host/credentials.ts";
+import { attachWorkingBranch, currentBranch, type BranchGit } from "./branch.ts";
 import { SEAT_ROOT_DIRECTORY, type ConfirmedSeatRoot, type SeatCommand, type SeatRefusal, type SeatRoot } from "../protocol.ts";
 
 export type SeatMachine = {
@@ -10,7 +11,7 @@ export type SeatMachine = {
   remaining(): number;
 };
 
-export type Materialized = { roots: ConfirmedSeatRoot[] } | { refusal: SeatRefusal };
+export type Materialized = { roots: ConfirmedSeatRoot[]; branches: Array<string | null> } | { refusal: SeatRefusal };
 
 const STEP_TIMEOUT_MS = 30_000;
 
@@ -97,7 +98,7 @@ async function placementScript(machine: SeatMachine, operation: string, command:
 async function confirmExisting(machine: SeatMachine, placement: string, root: SeatRoot, materialized: string | undefined): Promise<boolean> {
   try {
     const prefix = (await machine.git(["-C", placement, "rev-parse", "--show-prefix"], budget(machine))).trim();
-    const origin = (await machine.git(["-C", placement, "remote", "get-url", "origin"], budget(machine))).trim();
+    const origin = (await machine.git(["-C", placement, "config", "--local", "--get", "remote.origin.url"], budget(machine))).trim();
     const head = (await machine.git(["-C", placement, "rev-parse", "--verify", "HEAD^{commit}"], budget(machine))).trim();
     const remote = remoteOf(root);
     return prefix === "" && (origin === remote || origin === remote + ".git") &&
@@ -107,17 +108,42 @@ async function confirmExisting(machine: SeatMachine, placement: string, root: Se
   }
 }
 
-async function cloneAt(machine: SeatMachine, command: SeatCommand, root: SeatRoot, stage: string): Promise<SeatRefusal | null> {
+function branchGit(machine: SeatMachine): BranchGit {
+  return args => machine.git(args, budget(machine));
+}
+
+async function holds(machine: SeatMachine, checkout: string, revision: string): Promise<boolean> {
+  try {
+    await machine.git(["-C", checkout, "cat-file", "-e", revision + "^{commit}"], budget(machine));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function cloneAt(machine: SeatMachine, command: SeatCommand, root: SeatRoot, stage: string, branch: string | null): Promise<SeatRefusal | null> {
   const checkout = await placementScript(machine, "stage", command, root, stage);
   try {
-    await machine.git(["clone", "--quiet", "--no-checkout", "--", remoteOf(root) + ".git", checkout], budget(machine, Infinity), command.principalId);
+    await machine.git(["init", "--quiet", "--", checkout], budget(machine));
+    await machine.git(["-C", checkout, "remote", "add", "origin", remoteOf(root) + ".git"], budget(machine));
+  } catch {
+    return "placement-divergent";
+  }
+  try {
+    await machine.git(["-C", checkout, "fetch", "--quiet", "origin"], budget(machine, Infinity), command.principalId);
   } catch {
     return await machine.credential(command.principalId) === "configured" ? "source-unavailable" : "source-credential-absent";
   }
   try {
-    await machine.git(["-C", checkout, "checkout", "--quiet", "--detach", root.revision], budget(machine, Infinity));
+    if (!await holds(machine, checkout, root.revision)) {
+      await machine.git(["-C", checkout, "fetch", "--quiet", "--no-tags", "origin", root.revision], budget(machine, Infinity), command.principalId);
+    }
+    await machine.git(branch === null
+      ? ["-C", checkout, "checkout", "--quiet", "--detach", root.revision]
+      : ["-C", checkout, "switch", "--quiet", "--no-track", "-c", branch, root.revision], budget(machine, Infinity));
     const head = (await machine.git(["-C", checkout, "rev-parse", "--verify", "HEAD^{commit}"], budget(machine))).trim();
     if (head !== root.revision) return "source-unavailable";
+    if (branch !== null && await currentBranch(branchGit(machine), checkout) !== branch) return "source-unavailable";
   } catch {
     return "source-unavailable";
   }
@@ -128,10 +154,12 @@ async function cloneAt(machine: SeatMachine, command: SeatCommand, root: SeatRoo
 export async function materialize(
   machine: SeatMachine,
   command: SeatCommand,
+  branch: string | null,
   materialized: Readonly<Record<string, string>>,
   onPlaced: (path: string, revision: string) => Promise<void>,
 ): Promise<Materialized> {
   const roots: ConfirmedSeatRoot[] = [];
+  const branches: Array<string | null> = [];
   let credentialChecked = false;
   for (const [index, root] of command.roots.entries()) {
     const placement = seatPlacement(machine.home, command.workspaceId, root.path);
@@ -145,6 +173,10 @@ export async function materialize(
     }
     if (state === "directory") {
       if (!await confirmExisting(machine, placement, root, materialized[root.path])) return { refusal: "placement-divergent" };
+      const base = materialized[root.path] ?? root.revision;
+      branches.push(branch === null
+        ? await currentBranch(branchGit(machine), placement)
+        : await attachWorkingBranch(branchGit(machine), placement, branch, base));
     } else if (state === "absent") {
       if (!credentialChecked) {
         if (await machine.credential(command.principalId) !== "configured") return { refusal: "source-credential-absent" };
@@ -152,7 +184,7 @@ export async function materialize(
       }
       let refusal: SeatRefusal | null;
       try {
-        refusal = await cloneAt(machine, command, root, stage);
+        refusal = await cloneAt(machine, command, root, stage, branch);
       } catch (error) {
         if (error instanceof Error && error.message === "seat-deadline") throw error;
         refusal = "placement-divergent";
@@ -162,10 +194,11 @@ export async function materialize(
       }
       if (refusal) return { refusal };
       await onPlaced(root.path, root.revision);
+      branches.push(await currentBranch(branchGit(machine), placement));
     } else {
       return { refusal: "placement-divergent" };
     }
     roots.push({ path: root.path, baseIdentity: root.revision, remote: remoteOf(root) });
   }
-  return { roots };
+  return { roots, branches };
 }

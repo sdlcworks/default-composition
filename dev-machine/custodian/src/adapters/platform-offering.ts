@@ -59,6 +59,7 @@ const seatConveyanceSchema = z.strictObject({
     selection: z.strictObject({
       workspaceId: textField,
       branchName: textField,
+      title: z.string().optional(),
       preparationIdentity: z.string(),
       roots: z.array(z.strictObject({
         path: textField,

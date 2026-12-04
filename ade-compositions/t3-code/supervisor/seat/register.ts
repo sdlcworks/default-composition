@@ -45,6 +45,11 @@ export function seatLaunchCommandId(seatId: string): string {
   return "sdlc-workspace-seat-" + seatId;
 }
 
+export function seatBranchCommandId(seatId: string, from: string | null, to: string): string {
+  const digest = createHash("sha256").update(JSON.stringify(["sdlc-workspace-seat-branch", seatId, from, to])).digest("hex").slice(0, 32);
+  return "sdlc-workspace-seat-branch-" + digest;
+}
+
 function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= 512;
 }
@@ -181,7 +186,9 @@ async function findProject(editor: SeatEditor, origin: string, token: string, ro
   return isRecord(project) && nonEmpty(project.id) ? project.id : null;
 }
 
-export async function register(editor: SeatEditor, seatId: string, projectRoot: string, title: string): Promise<SeatRegistration> {
+export async function register(
+  editor: SeatEditor, seatId: string, projectRoot: string, title: string, branch: string | null = null,
+): Promise<SeatRegistration> {
   const origin = editor.origin();
   if (origin === null || !await editor.healthy(origin)) return { refusal: "editor-unready" };
   const descriptor = await readJson(editor, origin + "/.well-known/t3/environment");
@@ -222,12 +229,19 @@ export async function register(editor: SeatEditor, seatId: string, projectRoot: 
       modelSelection,
       runtimeMode: runtimeMode(config),
       interactionMode: "default",
-      workspaceStrategy: { type: "root" },
+      workspaceStrategy: branch === null ? { type: "root" } : { type: "root", branch },
     }, deadline(editor));
     const thread = isRecord(launched) && isRecord(launched.projection) ? launched.projection.thread : null;
     if (!isRecord(launched) || launched.threadId !== threadId || !isRecord(thread) || thread.id !== threadId ||
         thread.projectId !== projectId || (thread.deletedAt ?? null) !== null || (thread.archivedAt ?? null) !== null) {
       return { refusal: "editor-unready" };
+    }
+    const recorded = typeof thread.branch === "string" ? thread.branch : null;
+    if (branch !== null && recorded !== branch) {
+      await session.call("orchestration.dispatchCommand", {
+        type: "thread.metadata.update", commandId: seatBranchCommandId(seatId, recorded, branch), threadId,
+        branch, expectedBranch: recorded,
+      }, deadline(editor)).catch(() => undefined);
     }
     const coordinate = "/" + environmentId + "/" + threadId;
     return isSeatCoordinate(coordinate) ? { coordinate, projectId, threadId } : { refusal: "editor-unready" };

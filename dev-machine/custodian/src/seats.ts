@@ -13,6 +13,13 @@ type Report = (event: string) => void;
 const CLOSING_STAGES = new Set<SeatStage>(["refused", "concluded"]);
 const SETTLING_REFUSALS = new Set(["seat-stale", "seat-absent", "seat-invalid"]);
 const CREDENTIAL_REFUSALS = new Set(["connection-absent", "connection-expired", "allocation-absent"]);
+const OUTDATED_GUEST_DETAILS = new Set(["command-malformed", "workspace-seat-unavailable"]);
+
+function outdatedGuest(testimony: SupervisorTestimony | null, commandId: string): boolean {
+  return Boolean(testimony?.acknowledgements.some(ack =>
+    ack.commandId === commandId && ack.lane === "custodian" && ack.outcome === "refused" &&
+    ack.detail !== null && OUTDATED_GUEST_DETAILS.has(ack.detail)));
+}
 
 function seatWitnesses(testimony: SupervisorTestimony | null): SeatWitness[] {
   return testimony?.seats ?? [];
@@ -95,6 +102,16 @@ export function appendSeats(actions: Action[], world: World, identities: Readonl
           !state.sentCommands[commandReceiptKey(span.taskId, witness.seatId + "-" + witness.epoch)]) continue;
       actions.push({ machineKey: key, kind: "ObserveSeat", record, observation: observation(witness, span.taskId) });
     }
+    for (const [seatId, record] of Object.entries(state.seats)) {
+      const commandId = seatId + "-" + record.epoch;
+      if (record.machineKey !== key || record.taskId !== span.taskId || closed(record) ||
+          !state.sentCommands[commandReceiptKey(span.taskId, commandId)] || !outdatedGuest(machine.testimony, commandId) ||
+          seatWitnesses(machine.testimony).some(witness => witness.seatId === seatId && witness.epoch === record.epoch)) continue;
+      actions.push({
+        machineKey: key, kind: "ObserveSeat", record,
+        observation: { seatId, epoch: record.epoch, conductionId: span.taskId, stage: "refused", at, refusal: "machine-upgrade-required" },
+      });
+    }
   }
 
   for (const seatId of Object.keys(state.seats).sort()) {
@@ -165,8 +182,11 @@ export async function conveySeat(
   const command: SeatCommand = {
     version: SUPERVISOR_PROTOCOL_VERSION, commandId: seat.seatId + "-" + seat.epoch, kind: SEAT_COMMAND_KIND,
     seatId: seat.seatId, epoch: seat.epoch, principalId: seat.principalId, workspaceId: seat.workspaceId,
-    roots: seat.selection.roots.map(({ path, provider, owner, repository, revision }) => ({ path, provider, owner, repository, revision })),
+    roots: seat.selection.roots.map(({ path, provider, owner, repository, revision, trackedBranch }) => ({
+      path, provider, owner, repository, revision, ...(trackedBranch && { trackedBranch }),
+    })),
     environmentPublicKey,
+    branch: { title: seat.selection.title ?? "", system: seat.selection.branchName },
   };
   const receipt = commandReceiptKey(taskId, command.commandId);
   if (!sameConduction) {

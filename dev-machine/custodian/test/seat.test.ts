@@ -24,7 +24,7 @@ function conveyance(overrides: Partial<SeatConveyance> = {}): SeatConveyance {
   return {
     seatId, epoch: 1, workspaceId, principalId: "principal", machineReservation: reservation,
     selection: {
-      workspaceId, branchName: "main", preparationIdentity: "b".repeat(64),
+      workspaceId, branchName: "feat-coffee-subscription-" + workspaceId, title: "feat/coffee-subscription", preparationIdentity: "b".repeat(64),
       roots: [{ path: "app", provider: "github", owner: "acme", repository: "app", trackedBranch: "main", revision }],
     },
     ...overrides,
@@ -66,9 +66,11 @@ test("sends one workspace-seat command per seat epoch to the executing conductio
   await converge(fixture.ports, view);
   assert.deepEqual(seatCommands(), [{
     version: 1, commandId: seatId + "-1", kind: "workspace-seat", seatId, epoch: 1, principalId: "principal", workspaceId,
-    roots: [{ path: "app", provider: "github", owner: "acme", repository: "app", revision }], environmentPublicKey,
+    roots: [{ path: "app", provider: "github", owner: "acme", repository: "app", revision, trackedBranch: "main" }], environmentPublicKey,
+    branch: { title: "feat/coffee-subscription", system: "feat-coffee-subscription-" + workspaceId },
   }]);
   assert.match(seatCommands()[0].commandId, /^[A-Za-z0-9_-]{1,128}$/);
+  assert.deepEqual(parseCommand(seatCommands()[0]), seatCommands()[0]);
   view.seats = [conveyance({ epoch: 2 })];
   await converge(fixture.ports, view);
   assert.deepEqual(seatCommands().map(command => command.commandId), [seatId + "-1", seatId + "-2"]);
@@ -76,6 +78,31 @@ test("sends one workspace-seat command per seat epoch to the executing conductio
   await converge(fixture.ports, view);
   assert.equal(seatCommands().length, 2);
   assert.deepEqual(fixture.observations, []);
+});
+
+test("a selection from a platform that names no title still conveys the system branch", async () => {
+  const untitled = conveyance();
+  delete untitled.selection.title;
+  const { view, fixture, seatCommands } = seated([untitled]);
+  await converge(fixture.ports, view);
+  const [command] = seatCommands();
+  assert.deepEqual(command.kind === "workspace-seat" && command.branch, { title: "", system: "feat-coffee-subscription-" + workspaceId });
+  assert.deepEqual(parseCommand(command), command);
+});
+
+test("an older guest that cannot read the seat command is named machine-upgrade-required once", async () => {
+  const { view, fixture } = seated();
+  await converge(fixture.ports, view);
+  const refusedAck = { commandId: seatId + "-1", lane: "custodian" as const, acknowledgedAt: at, outcome: "refused" as const };
+  view.machines[key].testimony = guest([], { acknowledgements: [{ ...refusedAck, kind: null, detail: "seat-conduction-mismatch" }] });
+  await converge(fixture.ports, view);
+  assert.deepEqual(fixture.observations, []);
+  view.machines[key].testimony = guest([], { acknowledgements: [{ ...refusedAck, kind: "workspace-seat", detail: "command-malformed" }] });
+  await converge(fixture.ports, view);
+  await converge(fixture.ports, view);
+  assert.deepEqual(fixture.observations, [
+    { seatId, epoch: 1, conductionId: "task-1", stage: "refused", at, refusal: "machine-upgrade-required" },
+  ]);
 });
 
 test("waits while the machine rests and re-conveys to the woken conduction", async () => {
