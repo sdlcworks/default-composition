@@ -1,5 +1,5 @@
 import {
-  EDGE_SESSION_COOKIE, EDGE_SESSION_ID_BYTES, HANDOFF_TICKET_BYTES, HANDOFF_TICKET_TTL_SECONDS,
+  ADMISSION_CODE_BYTES, ADMISSION_CODE_TTL_SECONDS, EDGE_SESSION_COOKIE, EDGE_SESSION_ID_BYTES, HANDOFF_TICKET_BYTES, HANDOFF_TICKET_TTL_SECONDS,
   OAUTH_TRANSACTION_TTL_SECONDS, RENEWAL_SKEW_SECONDS,
 } from "./constants.ts";
 import { GrantEnded, OAuthRefused, PlatformUnavailable, type TokenSet } from "./oauth.ts";
@@ -65,6 +65,28 @@ export class HandoffTickets {
 
   consume(ticket: string, machineName: string, now: number): Handoff | undefined {
     return this.entries.consume(ticket, now, (entry) => entry.machineName === machineName);
+  }
+}
+
+export type Admission = {
+  sessionId: string;
+  machineName: string;
+  principalId: string;
+  operation: string;
+  intentDigest: string;
+};
+
+export class AdmissionCodes {
+  private readonly entries = new ExpiringEntries<Admission>(ADMISSION_CODE_TTL_SECONDS);
+
+  issue(admission: Admission, now: number): string {
+    const code = randomToken(ADMISSION_CODE_BYTES);
+    this.entries.put(code, admission, now);
+    return code;
+  }
+
+  consume(code: string, machineName: string, now: number): Admission | undefined {
+    return this.entries.consume(code, now, (entry) => entry.machineName === machineName);
   }
 }
 
