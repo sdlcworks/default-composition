@@ -90,7 +90,8 @@ export function createPublicServer(
     const state = randomToken(OAUTH_STATE_BYTES);
     const { verifier, challenge } = createPkce();
     const authorization = oauth.authorize(state, challenge);
-    transactions.start(state, { machineName, returnPath, verifier, clientId: authorization.clientId }, now());
+    const path = /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\/?$/.test(returnPath) ? returnPath : "/";
+    transactions.start(state, { machineName, returnPath: path, verifier, clientId: authorization.clientId }, now());
     return redirect(authorization.url);
   }
 
@@ -106,7 +107,7 @@ export function createPublicServer(
       const session = sessions.create({
         machineName: transaction.machineName, principalId, clientId: transaction.clientId, tokens, requestedAt,
       });
-      const ticket = handoffs.issue(session, now());
+      const ticket = handoffs.issue(session, transaction.returnPath, now());
       return redirect(`https://${session.machineName}${suffix}${BROKER_HANDOFF_PATH}?ticket=${ticket}`);
     } catch (error) {
       return error instanceof PlatformUnavailable ? UNAVAILABLE : EXPIRED;
@@ -133,10 +134,10 @@ export function createPublicServer(
 
     if (destination.path === BROKER_HANDOFF_PATH) {
       const ticket = !upgrade && req.method === "GET" ? uniqueParam(destination.query, "ticket") : undefined;
-      const id = ticket ? handoffs.consume(ticket, label, now()) : undefined;
-      const session = sessions.get(id, label);
+      const handoff = ticket ? handoffs.consume(ticket, label, now()) : undefined;
+      const session = sessions.get(handoff?.sessionId, label);
       if (registered.standing === "retired" && !admitsPrincipal(registered, session?.principalId)) return NOT_FOUND;
-      return session ? redirect("/", sessionCookie(session.id)) : EXPIRED;
+      return session && handoff ? redirect(handoff.returnPath, sessionCookie(session.id)) : EXPIRED;
     }
 
     const session = sessions.get(sessionIdFromCookie(req.headers.cookie), label);
