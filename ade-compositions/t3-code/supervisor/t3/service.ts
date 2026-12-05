@@ -188,6 +188,16 @@ export async function configureAndStart(
 ): Promise<void> {
   if (!isIPv4(host)) throw new Error("t3-bind-address-malformed");
   await deps.run(config.binLoginctl, ["enable-linger", user.name]);
+  const managerDeadline = Date.now() + 60_000;
+  for (;;) {
+    try {
+      await runAsUser(config, user, deps.run, config.binSystemctl, ["--user", "show-environment"], 10_000);
+      break;
+    } catch {
+      if (Date.now() >= managerDeadline) throw new Error("t3-user-manager-unavailable");
+      await delay(1000);
+    }
+  }
   const envPath = join(user.home, ".t3/service.env");
   const current = await runUserScript(config, user, deps.run, SERVICE_ENV_HOST, [envPath]);
   if (!restart && current.trim() === "T3CODE_HOST=" + host && await healthy(host, config.adePort, deps.fetch)) return;

@@ -65,6 +65,8 @@ export async function runSupervisor(config: SupervisorConfig, deps: SupervisorDe
   let lastSignature: string | undefined;
   let lastReportedAt = -Infinity;
   let nextSample = -Infinity;
+  let nextEstablish = -Infinity;
+  const ESTABLISH_RETRY_MILLISECONDS = 30_000;
 
   const publish = async (force = true): Promise<void> => {
     const time = now();
@@ -184,6 +186,14 @@ export async function runSupervisor(config: SupervisorConfig, deps: SupervisorDe
       }
       if (cancelling) break;
       if (signal?.aborted) continue;
+      if (!paused && testimony.readiness.state !== "ready" && now() >= nextEstablish) {
+        try {
+          await establish();
+        } catch {
+          deps.report("ade-start-unavailable");
+        }
+        nextEstablish = now() + ESTABLISH_RETRY_MILLISECONDS;
+      }
       if (!paused && host !== null && testimony.readiness.state === "ready" && now() >= nextSample) {
         await sample(host);
       }
