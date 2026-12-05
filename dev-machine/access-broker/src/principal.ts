@@ -17,7 +17,9 @@ export async function resolvePrincipal(
   if (response.status === 401 || response.status === 403) throw new GrantEnded();
   if (response.status !== 200) throw new PlatformUnavailable();
   try {
-    const { user, active_organization_id } = await response.json();
+    const payload = await response.json();
+    const root = payload && typeof payload === "object" && payload.data && typeof payload.data === "object" ? payload.data : payload;
+    const { user, active_organization_id } = root;
     if (typeof user?.id === "string" && user.id.trim()
       && (typeof active_organization_id === "string" || active_organization_id === null)) {
       return { principalId: user.id, activeOrganizationId: active_organization_id || null };
