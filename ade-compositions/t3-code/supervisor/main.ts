@@ -304,7 +304,7 @@ async function main(): Promise<void> {
             return list.trim() ? list.trim().split("\n").map(line => Number(line) * 1000) : [];
           },
         }, now),
-        mint: (ttl, label) => mintPairing(ttl, label, args => runT3(config, user, runExecutableBytes, args)),
+        mint: (ttl, label) => mintPairing(ttl, label, args => runT3(config, user, runExecutableBytes, args, 60_000)),
         sync: async () => { await runExecutable(config.binSync, [], 30_000); },
         startCancel, now: Date.now, wait, signal: termination.signal, report,
       });

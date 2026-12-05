@@ -55,7 +55,9 @@ async function pair(command: Extract<Command, { kind: "pairing-mint" }>, ctx: Co
     const sealed = sealPairing(link, command.recipientPublicKey, command.commandId);
     await ctx.writePairingObject(command.commandId, sealed);
   } catch (error) {
-    detail = error instanceof PairingOutputError ? error.message : "pairing-mint-failed";
+    detail = error instanceof PairingOutputError
+      ? error.message
+      : "pairing-mint-failed: " + String(error instanceof Error ? error.message : error).slice(0, 200);
   } finally {
     link?.fill(0);
   }
