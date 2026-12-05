@@ -1,5 +1,5 @@
 import type { KeyObject } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -310,6 +310,14 @@ async function main(): Promise<void> {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   void main().catch((error: unknown) => {
     const reason = error instanceof Error && error.message === "environment-key-conflict" ? error.message : "startup-failed";
+    const outputPath = process.env.SDLC_TASK_OUTPUT_PATH;
+    if (outputPath) {
+      try {
+        writeFileSync(outputPath, JSON.stringify({
+          fatal: String(error instanceof Error ? error.stack ?? error.message : error).slice(0, 4000),
+        }));
+      } catch {}
+    }
     process.stderr.write("ade-supervisor " + reason + "\n");
     process.exitCode = 1;
   });
