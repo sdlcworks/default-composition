@@ -146,6 +146,7 @@ export function createEntitlementReader({
             ade_composition: {
               upgrade: configuration.composition_version_policy === "hold" ? "hold" : "on-wake",
             },
+            ...(configuration.founding_brief === undefined ? {} : { founding_brief: configuration.founding_brief }),
           },
         };
       })));
