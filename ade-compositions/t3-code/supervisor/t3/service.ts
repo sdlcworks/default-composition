@@ -126,7 +126,7 @@ export async function ensureInstalled(config: SupervisorConfig, user: DevboxUser
   await runUserScript(config, user, deps.run, INSTALL, [
     versionsDir(user), config.t3Version, join(user.home, ".local/bin"), config.binTar, config.binT3Archive,
   ], 110_000);
-  const version = (await runT3(config, user, deps.run, ["--version"])).trim();
+  const version = (await runT3(config, user, deps.run, ["--version"], 60_000)).trim();
   const expected = config.t3Version.replace(/^v(?=\d)/, "");
   if (!version.split(/\s+/).some(word => word.replace(/^v(?=\d)/, "") === expected)) {
     throw new Error("t3-version-mismatch");
@@ -203,9 +203,9 @@ export async function configureAndStart(
   if (!restart && current.trim() === "T3CODE_HOST=" + host && await healthy(host, config.adePort, deps.fetch)) return;
 
   await runUserScript(config, user, deps.run, WRITE_SERVICE_ENV, [envPath, host, String(config.adePort)]);
-  await runT3(config, user, deps.run, ["service", "install"], 30_000);
-  await runAsUser(config, user, deps.run, config.binSystemctl, ["--user", "daemon-reload"]);
-  await runAsUser(config, user, deps.run, config.binSystemctl, ["--user", "restart", "t3code.service"], 30_000);
+  await runT3(config, user, deps.run, ["service", "install"], 180_000);
+  await runAsUser(config, user, deps.run, config.binSystemctl, ["--user", "daemon-reload"], 60_000);
+  await runAsUser(config, user, deps.run, config.binSystemctl, ["--user", "restart", "t3code.service"], 90_000);
   const deadline = Date.now() + READINESS_TIMEOUT_SECONDS * 1000;
   while (Date.now() < deadline) {
     if (await healthy(host, config.adePort, deps.fetch)) return;
