@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { ServiceEnvSeeder, PROVIDER_ENVIRONMENT } from "./env-seeder.ts";
+import type { SupervisorConfig } from "../config.ts";
+import type { DevboxUser, Runner } from "../t3/service.ts";
+
+const config = { binRunuser: "/fake/runuser" } as SupervisorConfig;
+
+function harness(home: string, harnessPresent: boolean) {
+  const restarts: string[][] = [];
+  const run: Runner = async (file, args) => {
+    if (args.includes("-e")) {
+      const script = args[args.lastIndexOf("-e") + 1]!;
+      const scriptArgs = args.slice(args.lastIndexOf("--") + 1);
+      execFileSync(process.execPath, ["--input-type=commonjs", "-e", script, "--", ...scriptArgs]);
+      return "";
+    }
+    if (args.join(" ").includes("command -v")) {
+      if (!harnessPresent) throw new Error("absent");
+      return "/usr/bin/found";
+    }
+    restarts.push(args);
+    return "";
+  };
+  const user: DevboxUser = { name: "devbox", home, uid: 1001 };
+  const seeder = new ServiceEnvSeeder(config, user, run, async () => {
+    restarts.push(["restart"]);
+  });
+  return { seeder, restarts };
+}
+
+test("apply writes provider keys beside foreign lines and reports configured instances", async () => {
+  const home = mkdtempSync(join(tmpdir(), "seeder-"));
+  const envPath = join(home, ".t3/service.env");
+  const { seeder, restarts } = harness(home, true);
+  execFileSync(process.execPath, ["-e", `
+    const fs=require("node:fs"); const {dirname}=require("node:path");
+    fs.mkdirSync(dirname(${JSON.stringify(envPath)}),{recursive:true});
+    fs.writeFileSync(${JSON.stringify(envPath)}, "T3CODE_HOST=10.0.0.1\\nANTHROPIC_API_KEY=old\\n");
+  `]);
+  const instances = await seeder.apply({ facets: [{ provider: "anthropic_api", api_key: "sk-fresh" }] });
+  const written = readFileSync(envPath, "utf8");
+  assert.match(written, /T3CODE_HOST=10\.0\.0\.1/);
+  assert.match(written, /ANTHROPIC_API_KEY=sk-fresh/);
+  assert.ok(!written.includes("old"));
+  assert.deepEqual(instances, [{ providerKey: "anthropic_api", instanceId: "provided-anthropic_api", status: "configured", detail: null }]);
+  assert.deepEqual(restarts, [["restart"]]);
+});
+
+test("apply reports a missing harness without failing the write", async () => {
+  const home = mkdtempSync(join(tmpdir(), "seeder-"));
+  const { seeder } = harness(home, false);
+  const instances = await seeder.apply({ facets: [{ provider: "xai", api_key: "xk" }] });
+  assert.equal(instances[0]!.status, "failed");
+  assert.match(instances[0]!.detail ?? "", /harness-missing:grok/);
+  const written = readFileSync(join(home, ".t3/service.env"), "utf8");
+  assert.match(written, new RegExp(PROVIDER_ENVIRONMENT.xai + "=xk"));
+});
+
+test("retire removes the provider line and restarts", async () => {
+  const home = mkdtempSync(join(tmpdir(), "seeder-"));
+  const { seeder, restarts } = harness(home, true);
+  await seeder.apply({ facets: [{ provider: "xai", api_key: "xk" }] });
+  const outcome = await seeder.retire("xai");
+  assert.deepEqual(outcome, { instanceId: "provided-xai", retired: true });
+  const written = readFileSync(join(home, ".t3/service.env"), "utf8");
+  assert.ok(!written.includes("XAI_API_KEY"));
+  assert.equal(restarts.length, 2);
+});

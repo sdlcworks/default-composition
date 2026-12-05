@@ -10,7 +10,8 @@ import type { SupervisorChannel } from "./channel/lane.ts";
 import { createS3Channel } from "./channel/s3-lane.ts";
 import { GitCredentialStore } from "./code-host/credentials.ts";
 import { UnavailableConsumption, type ConsumptionReader } from "./cognition/consumption.ts";
-import { UndiscoveredSeeder, type ProviderInstanceSeeder } from "./cognition/seed.ts";
+import { type ProviderInstanceSeeder } from "./cognition/seed.ts";
+import { ServiceEnvSeeder } from "./cognition/env-seeder.ts";
 import { CommandConsumer, dispatch, type CommandContext } from "./commands.ts";
 import { CALLBACK_TARGET_DIR, COMMAND_POLL_MILLISECONDS, loadConfig, STATE_DIR, type SupervisorConfig } from "./config.ts";
 import { mintPairing } from "./pairing/mint.ts";
@@ -246,7 +247,9 @@ async function main(): Promise<void> {
       await codeHost.install(args => runAsUser(config, user, runExecutable, config.binGit, args));
       await runSupervisor(config, {
         bootId, environmentKey, channel: createS3Channel(config, awsRegion),
-        seeder: new UndiscoveredSeeder(), codeHost, consumption: new UnavailableConsumption(),
+        seeder: new ServiceEnvSeeder(config, user, runExecutable, async () => {
+          await runAsUser(config, user, runExecutable, config.binSystemctl, ["--user", "restart", "t3code.service"], 90_000);
+        }), codeHost, consumption: new UnavailableConsumption(),
         seats: testimony => new SeatKeeper({
           stateDir: STATE_DIR, environmentPublicKey: environmentKey.publicKey, now: Date.now,
           witness: witness => testimony.witnessSeat(witness), report,
