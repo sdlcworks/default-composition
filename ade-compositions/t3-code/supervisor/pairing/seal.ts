@@ -1,5 +1,5 @@
 import {
-  createCipheriv, createDecipheriv, createHash, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes,
+  createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes,
   type KeyObject,
 } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -46,6 +46,40 @@ export async function bindEnvironmentKey(stateDir: string, runId: string, public
 export function generateEnvironmentKey(): { publicKey: string; privateKey: KeyObject } {
   const pair = generateKeyPairSync("x25519");
   return { publicKey: encodeKey(pair.publicKey), privateKey: pair.privateKey };
+}
+
+export async function obtainEnvironmentKey(
+  stateDir: string,
+  runId: string,
+): Promise<{ publicKey: string; privateKey: KeyObject }> {
+  if (!runId) throw new Error("environment-run-id-absent");
+  const directory = join(stateDir, "span-keys");
+  const name = createHash("sha256").update(runId).digest("hex");
+  const publicPath = join(directory, name);
+  const privatePath = join(directory, name + ".key");
+  try {
+    const [storedPublic, storedPrivate] = await Promise.all([
+      readFile(publicPath, "utf8"),
+      readFile(privatePath, "utf8"),
+    ]);
+    const privateKey = createPrivateKey({
+      key: Buffer.from(storedPrivate, "base64"),
+      format: "der",
+      type: "pkcs8",
+    });
+    const publicKey = encodeKey(createPublicKey(privateKey));
+    if (publicKey !== storedPublic.trim()) throw new Error("environment-key-conflict");
+    x25519Spki(publicKey);
+    return { publicKey, privateKey };
+  } catch (error) {
+    if (!hasErrno(error, "ENOENT")) throw error;
+  }
+  const generated = generateEnvironmentKey();
+  await mkdir(directory, { mode: 0o700, recursive: true });
+  const der = generated.privateKey.export({ format: "der", type: "pkcs8" }) as Buffer;
+  await writeFile(privatePath, der.toString("base64"), { mode: 0o600 });
+  await writeFile(publicPath, generated.publicKey, { mode: 0o600 });
+  return generated;
 }
 
 export function sealPairing(link: string | Uint8Array, recipientPublicKeyB64: string, commandId: string): Uint8Array {

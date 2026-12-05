@@ -14,7 +14,7 @@ import { UndiscoveredSeeder, type ProviderInstanceSeeder } from "./cognition/see
 import { CommandConsumer, dispatch, type CommandContext } from "./commands.ts";
 import { CALLBACK_TARGET_DIR, COMMAND_POLL_MILLISECONDS, loadConfig, STATE_DIR, type SupervisorConfig } from "./config.ts";
 import { mintPairing } from "./pairing/mint.ts";
-import { bindEnvironmentKey, generateEnvironmentKey } from "./pairing/seal.ts";
+import { bindEnvironmentKey, obtainEnvironmentKey } from "./pairing/seal.ts";
 import type { Signal } from "./protocol.ts";
 import { startCallbackRelay } from "./relay/callback.ts";
 import { SeatKeeper } from "./seat/keeper.ts";
@@ -206,7 +206,7 @@ async function main(): Promise<void> {
   const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
   const user = findUser(config.devboxUser);
   if (!user.uid) throw new Error("supervisor-user-privileged");
-  const environmentKey = generateEnvironmentKey();
+  const environmentKey = await obtainEnvironmentKey(STATE_DIR, process.env.SDLC_TASK_RUN_ID ?? "");
   await bindEnvironmentKey(STATE_DIR, process.env.SDLC_TASK_RUN_ID ?? "", environmentKey.publicKey);
 
   const termination = new AbortController();
