@@ -51,7 +51,11 @@ function opening(
     reservationKey: reservationKey(key, (latest?.spanIndex ?? 0) + 1),
     continuationOf: latest?.taskId ?? null,
     composition,
-    inputAssignment: { machine_key: key, [POWER_POLICY_REST_HORIZON]: policy.rest_horizon_seconds },
+    inputAssignment: {
+      machine_key: key,
+      [POWER_POLICY_REST_HORIZON]: policy.rest_horizon_seconds,
+      ...(policy.founding_brief === undefined ? {} : { founding_brief: policy.founding_brief }),
+    },
     confidentialInputNames: [CONFIDENTIAL_INPUT_COGNITION],
     recoveryGrade: "resumable",
   };
