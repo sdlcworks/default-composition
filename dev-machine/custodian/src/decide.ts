@@ -50,7 +50,7 @@ function opening(
 ): OpenAndDispatchInput {
   return {
     reservationKey: reservationKey(key, (latest?.spanIndex ?? 0) + 1),
-    continuationOf: latest?.taskId ?? null,
+    continuationOf: latest && latest.composition?.releaseId === composition.releaseId ? latest.taskId : null,
     composition,
     inputAssignment: { machine_key: key, [POWER_POLICY_REST_HORIZON]: policy.rest_horizon_seconds },
     confidentialInputNames: [CONFIDENTIAL_INPUT_COGNITION],
