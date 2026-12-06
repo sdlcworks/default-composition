@@ -10,6 +10,7 @@ export const DEFAULT_DEVBOX_USER = "devbox";
 export const COMMAND_POLL_MILLISECONDS = 2000;
 export const TERMINAL_RECENCY_SECONDS = 120;
 export const ORCHESTRATION_TOKEN_TTL = "1m";
+export const ORCHESTRATION_TOKEN_TIMEOUT_MS = 30000;
 export const ORCHESTRATION_PROTOCOL_HEADER = "x-t3-orchestration-protocol";
 export const ORCHESTRATION_PROTOCOL_VERSION = "2";
 export const MAX_SNAPSHOT_BYTES = 16777216;

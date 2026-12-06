@@ -14,7 +14,7 @@ import { UnavailableConsumption, type ConsumptionReader } from "./cognition/cons
 import { type ProviderInstanceSeeder } from "./cognition/seed.ts";
 import { ServiceEnvSeeder } from "./cognition/env-seeder.ts";
 import { CommandConsumer, dispatch, type CommandContext } from "./commands.ts";
-import { CALLBACK_TARGET_DIR, COMMAND_POLL_MILLISECONDS, loadConfig, STATE_DIR, type SupervisorConfig } from "./config.ts";
+import { CALLBACK_TARGET_DIR, COMMAND_POLL_MILLISECONDS, loadConfig, ORCHESTRATION_TOKEN_TIMEOUT_MS, STATE_DIR, type SupervisorConfig } from "./config.ts";
 import { mintPairing } from "./pairing/mint.ts";
 import { bindEnvironmentKey, obtainEnvironmentKey } from "./pairing/seal.ts";
 import type { Signal } from "./protocol.ts";
@@ -302,7 +302,7 @@ async function main(): Promise<void> {
             server.closeAllConnections();
           });
         },
-        readOrchestration: (host, now) => readOrchestration({ host, port: config.adePort, fetch, runT3: args => runT3(config, user, runExecutable, args) }, now),
+        readOrchestration: (host, now) => readOrchestration({ host, port: config.adePort, fetch, runT3: args => runT3(config, user, runExecutable, args, ORCHESTRATION_TOKEN_TIMEOUT_MS) }, now),
         observeTerminal: now => observeTerminal({
           bootId,
           async listClients(uid, socket) {
