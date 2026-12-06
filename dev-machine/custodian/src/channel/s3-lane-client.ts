@@ -24,7 +24,7 @@ export class S3LaneClient implements LaneClient {
 
   constructor(s3?: S3Sender, report: (event: string) => void = () => {}) {
     this.sdk = require("@aws-sdk/client-s3");
-    this.s3 = s3 ?? new this.sdk.S3Client({});
+    this.s3 = s3 ?? new this.sdk.S3Client({ requestHandler: { connectionTimeout: 10_000, requestTimeout: 60_000 } });
     this.report = report;
   }
 

@@ -209,7 +209,7 @@ test("fetches a co-worker facet after their pairing and retires it when admissio
   fixture.ports.codeHost = platformOffering(new PlatformHttp(origin, "operator-test"), scope).codeHost;
   const tick = () => converge(fixture.ports, view, assert.fail);
   await tick();
-  assert.deepEqual(fixture.commands, []);
+  assert.equal(fixture.commands.length, 0);
   view.nowMs += 1000;
   view.machines[key].testimony = testimony({
     environmentPublicKey, pairing: [{

@@ -33,7 +33,7 @@ export class BrokerHttpRegistrar implements BrokerRegistrar {
     const headers = new Headers({ authorization: this.authorization });
     if (body !== undefined) headers.set("content-type", "application/json");
     const response = await this.request(this.origin + REGISTRATION_PATH_PREFIX + machineName, {
-      method, headers, body, redirect: "error",
+      method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000),
     });
     await response.body?.cancel();
     if (!response.ok) throw new Error("custodian-broker-registration-failed:" + response.status);

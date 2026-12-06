@@ -11,7 +11,34 @@ definition: >
   the resident supervisor, machine life to provider truth, custody to the
   task ledger it reads back. Without it, the entitlement would be a promise
   nobody keeps, and power control would decay into observation-driven acts.
+  For the founder, the accepted SDLC-creation act may carry the replay-stable
+  initial arrival that starts preparation and launch; opening or refreshing a
+  console page never substitutes for that act. Development-branch publication
+  likewise changes no machine power standing.
+  It discovers the complete operator-authorized set of project-scoped machine
+  offerings and reconciles each offering independently. Static configuration
+  selects the platform relation, not one customer organization or offering.
+  A newly founded SDLC therefore enters convergence without redeploying this
+  custodian, and one unavailable scope cannot replace or merge another's
+  machine custody. An unavailable or refused discovery is unknown, never an
+  empty set and never evidence that a previously known machine should retire.
+  A project retirement remains discoverable as a named concluding scope until
+  its outstanding machine custody settles. Its revoked entitlement causes
+  retirement through ordinary convergence; neither bare omission nor loss of
+  an allocation observation is a substitute conclusion.
 inputs:
+  - name: dev-environment-offering-set
+    boundary: environment/platform-ingress
+    description: >
+      The complete currently admitted project-scoped machine offerings visible
+      to this designated operator service, each retaining its organization,
+      offering component, exact project anchor and active or concluding
+      standing, or named refusal or unavailable observation. Flows inward because platform custody authors
+      which scopes stand and the custodian must reconcile all of them without
+      operator-maintained per-project configuration. Absence is actionable only
+      from a complete successful enumeration after a previously reported
+      conclusion has settled; failed discovery or bare omission grants no
+      retirement authority.
   - name: dev-environment-entitlement
     boundary: environment/platform-ingress
     description: >
@@ -20,10 +47,10 @@ inputs:
       published composition reference) together with the per-member
       allocation rows: principal, configuration payload, standing, granting
       actor, optional worktopic scope. Flows inward because the grant is
-      declared above this node — at genesis for the founder, by the
-      manager's allocation acts thereafter — and convergence consumes
-      standing, never adjudicates it. The summons predicate is an
-      authorized summoning act conjoined with an approved allocation.
+      declared above this node — by project founding for its creator and by
+      manager allocation acts thereafter — and convergence consumes standing,
+      never adjudicates it. The summons predicate is an authorized summoning
+      act conjoined with an approved allocation.
   - name: member-machine-act
     boundary: environment/platform-ingress
     description: >
@@ -81,12 +108,14 @@ outputs:
       Each live machine's private address and current admission facts for the
       access broker. Flows outward because only convergence knows which
       machine currently answers for which member.
-  - name: machine-presence-projection
+  - name: machine-presence-observation
     boundary: environment/platform-ingress
     description: >
-      The middle-layer facts the console must render as meaning beside task
-      custody: broker address, pairing standing, waking progress. Flows
-      outward so transitions render as named meaning, never raw faults.
+      Provider- and task-witnessed lifecycle facts for the exact SDLC-person
+      reservation: broker address, pairing standing and transition progress,
+      bound to current custody. Flows outward because platform allocation
+      standing must admit this evidence before it can project console meaning;
+      the custodian cannot author the platform's read projection.
   - name: cognition-usage-attestation
     boundary: environment/platform-ingress
     description: >

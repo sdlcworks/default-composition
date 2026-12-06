@@ -1,7 +1,7 @@
 import { SUPERVISOR_PROTOCOL_VERSION } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
 import { foldUsage, usageKey } from "./attest/usage.ts";
 import {
-  CONFIDENTIAL_INPUT_COGNITION, DEMAND_KIND_MEMBER_ACT, PAIRING_WAIT_SECONDS, POWER_POLICY_REST_HORIZON,
+  CONFIDENTIAL_INPUT_COGNITION, DEMAND_KIND_MEMBER_ACT, ELECTION_FRESHNESS_SECONDS, PAIRING_WAIT_SECONDS, POWER_POLICY_REST_HORIZON,
   POWER_POLICY_SPAN_CEILING, POWER_POLICY_WITNESS_HORIZON, REGISTRATION_RETAIN_SECONDS, WITNESS_STARTUP_GRACE_SECONDS,
 } from "./constants.ts";
 import type {
@@ -106,7 +106,8 @@ function appendLifecycle(
   } else {
     if (latest?.state === "executing") {
       const { testimony, testimonyAgeSeconds } = machine;
-      const election = testimony?.restElection;
+      const election = testimony?.restElection != null && testimonyAgeSeconds !== null &&
+        testimonyAgeSeconds <= ELECTION_FRESHNESS_SECONDS;
       const elapsed = latest.executingSince === null ? 0 : world.nowMs - Date.parse(latest.executingSince);
       const lapsed = testimony === null
         ? elapsed > WITNESS_STARTUP_GRACE_SECONDS * 1000

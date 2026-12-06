@@ -1,7 +1,6 @@
 # Development machine custodian
 
-Set these variables to use the platform adapters. Each process reads one
-organization and offering.
+Set these variables to use the platform adapters. Set `CUSTODIAN_DISCOVER_OFFERINGS=true` to reconcile the project offerings admitted for the operator service. The four legacy scope variables are optional as a group in discovery mode. Keep them configured when upgrading a singleton so the original machine continues to use its state directory. With discovery disabled the custodian serves that configured scope alone.
 
 | Variable | Value |
 | --- | --- |
@@ -17,7 +16,7 @@ organization and offering.
 | `BROKER_ADMIN_TOKEN` | Broker administration credential |
 | `CUSTODIAN_STATE_DIR` | Directory for durable convergence state |
 
-The entitlement intent resolves the anchor but omits its project ID. The
+The discovered offerings supply their project names and IDs. The entitlement intent resolves the anchor but omits its project ID. The
 custodian checks the configured name against that anchor before using the
 configured ID. All platform intents use the operator project secret in the
 `X-Api-Secret` header. The public archives are fetched separately over HTTPS
