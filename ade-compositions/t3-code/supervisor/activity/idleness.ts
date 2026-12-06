@@ -22,14 +22,14 @@ export class IdlenessWindow {
     if (!ready) this.reset();
   }
 
-  observe(nowMs: number, orchestration: Signal, terminal: Signal): { whole: Whole; idleSince: string | null } {
+  observe(nowMs: number, ...signals: [Signal, Signal, ...Signal[]]): { whole: Whole; idleSince: string | null } {
     if (this.#lastObservation !== null &&
         (nowMs < this.#lastObservation || nowMs - this.#lastObservation > this.#maxGapMs)) {
       this.reset();
     }
     this.#lastObservation = nowMs;
-    if (orchestration.state === "active" || terminal.state === "active") this.#whole = "busy";
-    else if (orchestration.state === "inactive" && terminal.state === "inactive") this.#whole = "idle";
+    if (signals.some(signal => signal.state === "active")) this.#whole = "busy";
+    else if (signals.every(signal => signal.state === "inactive")) this.#whole = "idle";
     else this.#whole = "unknown";
 
     if (this.#whole === "idle") this.#idleSince ??= nowMs;

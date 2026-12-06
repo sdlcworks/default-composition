@@ -88,7 +88,7 @@ export type SupervisorTestimony = {
     ade: { kind: "t3-code"; version: string };
     listen: { host: string; adePort: number; relayPort: number } | null;
   };
-  activity: { orchestration: Signal; terminal: Signal; whole: "busy" | "idle" | "unknown"; idleSince: string | null };
+  activity: { orchestration: Signal; terminal: Signal; harness?: Signal; whole: "busy" | "idle" | "unknown"; idleSince: string | null };
   restElection: RestElection | null;
   pairing: Array<{ commandId: string; outcome: "minted" | "refused"; at: string; expiresAt: string | null; detail: string | null; principalId?: string }>;
   cognition: {
@@ -393,9 +393,11 @@ export function parseTestimony(value: unknown, previousSequence = 0): Supervisor
     check(row.ade, ["kind", "version"], ade => ade.kind === "t3-code" && text(ade.version)) &&
     nullable(row.listen, listen => check(listen, ["host", "adePort", "relayPort"], address =>
       text(address.host) && isInteger(address.adePort, 1, 65535) && isInteger(address.relayPort, 1, 65535))));
-  const activity = check(value.activity, ["orchestration", "terminal", "whole", "idleSince"], row =>
-    signal(row.orchestration) && signal(row.terminal) && oneOf(["busy", "idle", "unknown"], row.whole) &&
-    nullable(row.idleSince, isTimestamp));
+  const activityFields = ["orchestration", "terminal", "whole", "idleSince"];
+  if (isRecord(value.activity) && Object.hasOwn(value.activity, "harness")) activityFields.push("harness");
+  const activity = check(value.activity, activityFields, row =>
+    signal(row.orchestration) && signal(row.terminal) && (!Object.hasOwn(row, "harness") || signal(row.harness)) &&
+    oneOf(["busy", "idle", "unknown"], row.whole) && nullable(row.idleSince, isTimestamp));
   const election = nullable(value.restElection, item => check(item, ["electedAt", "horizonSeconds", "idleSince"], row =>
     isTimestamp(row.electedAt) && isInteger(row.horizonSeconds, 1) && isTimestamp(row.idleSince)));
   const pairing = Array.isArray(value.pairing) && value.pairing.every(item => {

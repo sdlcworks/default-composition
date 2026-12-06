@@ -4,6 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { HarnessObserver } from "./activity/harness.ts";
 import { IdlenessWindow } from "./activity/idleness.ts";
 import { observeTerminal } from "./activity/terminal.ts";
 import type { SupervisorChannel } from "./channel/lane.ts";
@@ -44,6 +45,7 @@ type SupervisorDependencies = {
   startRelay: (host: string) => Promise<() => Promise<void>>;
   readOrchestration: (host: string, now: number) => Promise<Signal>;
   observeTerminal: (now: number) => Promise<Signal>;
+  observeHarness: (now: number) => Promise<Signal>;
   mint: CommandContext["mint"];
   sync: () => Promise<void>;
   startCancel: (graceMilliseconds: number) => void;
@@ -141,10 +143,10 @@ export async function runSupervisor(config: SupervisorConfig, deps: SupervisorDe
 
   const sample = async (address: string): Promise<void> => {
     const observationTime = now();
-    const [orchestration, terminal] = await Promise.all([
-      deps.readOrchestration(address, observationTime), deps.observeTerminal(observationTime),
+    const [orchestration, terminal, harness] = await Promise.all([
+      deps.readOrchestration(address, observationTime), deps.observeTerminal(observationTime), deps.observeHarness(observationTime),
     ]);
-    testimony.activity = { orchestration, terminal, ...idleness.observe(observationTime, orchestration, terminal) };
+    testimony.activity = { orchestration, terminal, harness, ...idleness.observe(observationTime, orchestration, terminal, harness) };
     testimony.restElection = idleness.election(observationTime);
     const instanceIds = testimony.cognition.instances.filter(instance => instance.status === "configured").map(instance => instance.instanceId);
     const usage = await deps.consumption.read(instanceIds).catch(() => ({ observability: "unavailable" as const, byInstance: {} }));
@@ -243,6 +245,7 @@ async function main(): Promise<void> {
     }
     if (!awsRegion) return;
     const codeHost = new GitCredentialStore(await mkdtemp("/run/sdlc-code-host-"), user.uid);
+    const harnessObserver = new HarnessObserver({ uid: user.uid, activityPollSeconds: config.activityPollSeconds });
     try {
       await codeHost.install(args => runAsUser(config, user, runExecutable, config.binGit, args));
       await runSupervisor(config, {
@@ -307,6 +310,7 @@ async function main(): Promise<void> {
             return list.trim() ? list.trim().split("\n").map(line => Number(line) * 1000) : [];
           },
         }, now),
+        observeHarness: now => harnessObserver.observe(now),
         mint: (ttl, label) => mintPairing(ttl, label, args => runT3(config, user, runExecutableBytes, args, 60_000)),
         sync: async () => { await runExecutable(config.binSync, [], 30_000); },
         startCancel, now: Date.now, wait, signal: termination.signal, report,

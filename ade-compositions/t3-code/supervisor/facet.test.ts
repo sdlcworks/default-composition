@@ -148,6 +148,7 @@ test("a supervisor boots and consumes a sealed facet without putting material in
     startRelay: async () => async () => {},
     readOrchestration: async () => signal,
     observeTerminal: async () => signal,
+    observeHarness: async () => signal,
     mint: async () => { throw new Error("unexpected pairing"); },
     sync: async () => { await run(config.binSync, []); },
     startCancel: () => {},

@@ -45,6 +45,18 @@ test("busy or unknown observations withdraw and reset the idle interval", () => 
   assert.equal(window.observe(35_000, unknown, active).whole, "busy");
 });
 
+test("an active harness signal keeps the machine busy when t3 and terminal are idle", () => {
+  const window = new IdlenessWindow(20, 10);
+  window.setReady(true);
+  window.observe(0, idle, idle, active);
+  assert.equal(window.election(20_000), null);
+  assert.equal(window.observe(10_000, idle, idle, active).whole, "busy");
+  window.observe(20_000, idle, idle, idle);
+  assert.equal(window.election(39_999), null);
+  window.observe(40_000, idle, idle, idle);
+  assert(window.election(40_000));
+});
+
 test("a gap larger than three sampling periods restarts the horizon", () => {
   const window = new IdlenessWindow(10, 5);
   window.setReady(true);

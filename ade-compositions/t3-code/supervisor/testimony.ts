@@ -18,7 +18,7 @@ export class TestimonyState {
   readiness: Status["readiness"];
   activity: Status["activity"] = {
     orchestration: unavailable("t3-unavailable"), terminal: unavailable("terminal-unavailable"),
-    whole: "unknown", idleSince: null,
+    harness: unavailable("harness-unavailable"), whole: "unknown", idleSince: null,
   };
   restElection: Status["restElection"] = null;
   pairing: Status["pairing"] = [];
@@ -36,7 +36,7 @@ export class TestimonyState {
   clearActivity(): void {
     this.activity = {
       orchestration: unavailable("t3-unavailable"), terminal: unavailable("terminal-unavailable"),
-      whole: "unknown", idleSince: null,
+      harness: unavailable("harness-unavailable"), whole: "unknown", idleSince: null,
     };
     this.restElection = null;
   }
