@@ -214,10 +214,7 @@ function appendLifecycle(
         } else if (explicitUpgrade) {
           ack(act, served);
           continue;
-        } else if (latest.horizonRemainingSeconds === null) {
-          ack(act, refused("horizon-unwitnessed"));
-          continue;
-        } else if (latest.horizonRemainingSeconds > 0) {
+        } else if (latest.horizonRemainingSeconds !== null && latest.horizonRemainingSeconds > 0) {
           actions.push({ machineKey: key, kind: "Resume", taskId: latest.taskId, act });
         } else {
           actions.push({

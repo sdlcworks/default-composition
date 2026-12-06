@@ -26,3 +26,14 @@ test("time and broker information do not summon a parked machine", () => {
   }));
   assert.equal(actions.some(action => ["Resume", "RenewAndResume", "OpenAndDispatch", "Retire"].includes(action.kind)), false);
 });
+
+test("an unwitnessed horizon renews authority on arrival instead of refusing", () => {
+  const wake = act("arrival", "wake-null-act");
+  const actions = decide(world({ acts: [wake] }, {
+    spans: [span("suspended", { horizonRemainingSeconds: null })],
+  }));
+  assert.deepEqual(actions.filter(action => action.kind === "RenewAndResume").map(action => [action.taskId, action.demand, action.grantSeconds]), [
+    ["task-1", { kind: "member-machine-act", coordinate: "wake-null-act" }, 7200],
+  ]);
+  assert.equal(actions.some(action => action.kind === "Resume"), false);
+});
