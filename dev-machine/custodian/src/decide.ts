@@ -49,7 +49,7 @@ function opening(
 ): OpenAndDispatchInput {
   return {
     reservationKey: reservationKey(key, (latest?.spanIndex ?? 0) + 1),
-    continuationOf: latest && latest.composition?.releaseId === composition.releaseId ? latest.taskId : null,
+    continuationOf: latest?.composition ? latest.taskId : null,
     composition,
     inputAssignment: {
       machine_key: key,

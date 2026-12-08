@@ -11,6 +11,7 @@ Set these variables to use the platform adapters. Set `CUSTODIAN_DISCOVER_OFFERI
 | `CUSTODIAN_ANCHOR_PROJECT` | Project name expected in the entitlement's resolved anchor |
 | `CUSTODIAN_ANCHOR_PROJECT_ID` | ID of that anchor project |
 | `CUSTODIAN_COMPOSITION_PACKAGE` | Published designation package in the `composition-package-` namespace |
+| `UPGRADE_ENABLED` | Set to `true` to enable composition upgrades on wake or explicit request, subject to composition policy |
 | `CUSTODIAN_WITNESS_HORIZON_SECONDS` | Positive testimony freshness limit |
 | `BROKER_ADMIN_URL` | Broker administration origin |
 | `BROKER_ADMIN_TOKEN` | Broker administration credential |

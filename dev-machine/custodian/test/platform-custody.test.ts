@@ -49,6 +49,10 @@ const input: OpenAndDispatchInput = {
   inputAssignment: { machine_key: key, rest_horizon_seconds: 900 },
   confidentialInputNames: [CONFIDENTIAL_INPUT_COGNITION],
 };
+const recordedPin = { package: packageName, version: "v1", archive_sha256: "a".repeat(64) };
+const recordedComposition = {
+  ...input.composition, definitionPath: "", snapshotLocator: "", closureIdentity: "",
+};
 
 function portsFor(url: string) {
   return createPlatformPorts(platformConfig({
@@ -101,7 +105,7 @@ test("opens one conduction with exact allocation, published pin and witnessed ac
     { ...opening, response: success({
       conduction_id: "span-1", machine_reservation: scopedReservation, disposition: "conduction-exists",
     }) },
-    read({ conduction_id: "span-1" }, conduction("span-1", "running")),
+    read({ conduction_id: "span-1" }, conduction("span-1", "running", { composition: recordedPin })),
   ]);
   const ports = portsFor(origin);
   const [allocation] = await ports.entitlement.approvedAllocations();
@@ -112,7 +116,7 @@ test("opens one conduction with exact allocation, published pin and witnessed ac
   });
   const existing = await ports.tasks.openAndDispatch(input, { allocation, act: memberAct });
   assert.equal(existing.state, "executing");
-  assert.equal(existing.composition, null);
+  assert.deepEqual(existing.composition, recordedComposition);
   await assert.rejects(ports.tasks.openAndDispatch({
     ...input, inputAssignment: { [CONFIDENTIAL_INPUT_COGNITION]: "must-not-leave-process" },
   }, { allocation, act: memberAct }), { name: "PortRefusal", kind: "input-refused" });
@@ -122,10 +126,13 @@ test("reads material-free custody by reservation and follows the recorded predec
   const created = { id: "resume-last", request_id: "start-1", kind: "resume", created_at: at };
   const origin = await fakePlatform(t, [
     read({ machine_reservation: scopedReservation }, conduction("span-2", "running", {
+      composition: recordedPin,
       continuation_of: "span-1", environment_status: { started_at: "2026-12-01T08:30:00Z" },
       demands: [{ ...created, settled_at: "2026-12-01T09:01:00Z", settlement: "running" }],
     })),
-    read({ conduction_id: "span-1" }, conduction("span-1", "cancelled")),
+    read({ conduction_id: "span-1" }, conduction("span-1", "cancelled", {
+      composition: { ...recordedPin, version: "v0", archive_sha256: "b".repeat(64) },
+    })),
     { ...read({ machine_reservation: scopedReservation }), status: 400, response: rejection("conduction-absent") },
     { ...read({ machine_reservation: scopedReservation }), status: 400, response: rejection("provided-path-absent") },
   ]);
@@ -136,9 +143,21 @@ test("reads material-free custody by reservation and follows the recorded predec
     { taskId: "span-1", state: "terminal", terminalClass: "cancelled", spanIndex: 1, executingSince: null },
     { taskId: "span-2", state: "executing", terminalClass: null, spanIndex: 2, executingSince: "2026-12-01T09:01:00Z" },
   ]);
-  assert.ok(spans.every(span => span.composition === null && span.horizonRemainingSeconds === null));
+  assert.deepEqual(spans.map(span => span.composition), [
+    { ...recordedComposition, releaseId: packageName + ":v0", snapshotDigest: "b".repeat(64) },
+    recordedComposition,
+  ]);
+  assert.ok(spans.every(span => span.horizonRemainingSeconds === null));
   assert.deepEqual(await tasks.listSpans(key, identity), []);
   await assert.rejects(tasks.listSpans(key, identity), { name: "PortRefusal", kind: "provided-path-absent" });
+});
+
+test("reads a legacy span without a recorded composition pin", async t => {
+  const origin = await fakePlatform(t, [
+    read({ machine_reservation: scopedReservation }, conduction("span-1", "running")),
+  ]);
+  const [span] = await portsFor(origin).tasks.listSpans(key, identity);
+  assert.equal(span.composition, null);
 });
 
 test("records pause, witnessed resume and named cancellation through conduction demands", async t => {

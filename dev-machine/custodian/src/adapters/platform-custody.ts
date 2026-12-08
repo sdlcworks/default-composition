@@ -51,6 +51,11 @@ const readSchema = z.object({
   conduction_id: textField,
   machine_reservation: textField,
   continuation_of: textField.optional(),
+  composition: z.object({
+    package: textField,
+    version: textField,
+    archive_sha256: textField,
+  }).optional(),
   run_status: z.enum([
     "opened", "provisioning", "launching", "running", "pausing", "paused", "resuming", "cancelling",
     "completed", "failed", "dead", "timed_out", "cancelled", "refused",
@@ -75,6 +80,7 @@ function projectSpan(conduction: Conduction, key: string, index: number): SpanVi
   const status = conduction.run_status;
   const terminalClass = terminalClasses[status as keyof typeof terminalClasses] ?? null;
   const resume = conduction.demands.filter(demand => demand.kind === "resume" && demand.settlement === "running").at(-1);
+  const pin = conduction.composition;
   return {
     reservationKey: reservationKey(key, index),
     taskId: conduction.conduction_id,
@@ -82,7 +88,13 @@ function projectSpan(conduction: Conduction, key: string, index: number): SpanVi
     state: terminalClass ? "terminal" : activeStates[status as keyof typeof activeStates],
     terminalClass,
     horizonRemainingSeconds: null,
-    composition: null,
+    composition: pin ? {
+      releaseId: pin.package + ":" + pin.version,
+      definitionPath: "",
+      snapshotDigest: pin.archive_sha256,
+      snapshotLocator: "",
+      closureIdentity: "",
+    } : null,
     executingSince: resume?.settled_at ?? conduction.environment_status?.started_at ?? null,
   };
 }
