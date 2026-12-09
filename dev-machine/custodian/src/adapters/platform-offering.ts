@@ -43,7 +43,7 @@ const presenceSchema = z.object({
   standing: z.enum(["summoning", "ready", "running", "resting", "waking", "retiring", "retired"]),
   brokerAddress: z.string(),
   pairingStanding: z.enum(["none", "pending", "minted"]),
-  wakingProgress: z.enum(["provisioning", "booting", "ready"]).nullable(),
+  wakingProgress: z.enum(["provisioning", "booting", "upgrading", "ready"]).nullable(),
 });
 const pairingReceiptSchema = z.strictObject({});
 const codeHostFacetSchema = z.strictObject({ sealed: z.unknown(), expiresAt: timestamp });

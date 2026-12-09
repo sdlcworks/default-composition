@@ -278,12 +278,15 @@ function appendPresence(
   const pending = ready && acts.some(act => act.kind === "pairing" && !Object.hasOwn(world.state.outcomes, act.actId));
   const minted = ready && testimony?.pairing.some(pair => pair.outcome === "minted" &&
     pair.expiresAt !== null && Date.parse(pair.expiresAt) > world.nowMs);
+  const prior = machine.spans.find(span => span.spanIndex === latest.spanIndex - 1);
+  const upgrading = Boolean(world.state.upgrades[key]) ||
+    (prior?.composition && latest.composition && prior.composition.releaseId !== latest.composition.releaseId);
   const presence: Presence = {
     conductionId: latest.taskId, machineName: name, machineKey: key, standing,
     brokerAddress: world.brokerAddress ?? (world.brokerMachineDomain ? `https://${name}.${world.brokerMachineDomain}` : ""),
     pairingStanding: pending ? "pending" : minted ? "minted" : "none",
     wakingProgress: standing === "running" ? "ready" : standing === "waking" ?
-      (latest.state === "executing" ? "booting" : "provisioning") : null,
+      (upgrading ? "upgrading" : latest.state === "executing" ? "booting" : "provisioning") : null,
   };
   const last = world.state.presence[key];
   if (!last || last.conductionId !== presence.conductionId || last.standing !== presence.standing ||

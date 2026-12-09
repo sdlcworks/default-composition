@@ -58,7 +58,7 @@ export type Presence = {
   standing: Standing;
   brokerAddress: string;
   pairingStanding: "none" | "pending" | "minted";
-  wakingProgress: "provisioning" | "booting" | "ready" | null;
+  wakingProgress: "provisioning" | "booting" | "upgrading" | "ready" | null;
 };
 export type CognitionUsageFact = {
   organizationId: string;
