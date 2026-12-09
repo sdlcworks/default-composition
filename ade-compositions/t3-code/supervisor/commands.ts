@@ -5,7 +5,11 @@ import { FacetError, parseFacet, type ProviderInstanceSeeder } from "./cognition
 import { parseCodeHostFacet, type GitCredentialStore } from "./code-host/credentials.ts";
 import { PairingOutputError } from "./pairing/mint.ts";
 import { CODE_HOST_BOX_CONTEXT, FACET_BOX_CONTEXT, openEnvelope, sealPairing } from "./pairing/seal.ts";
-import { CODE_HOST_FACET_COMMAND_KIND, FACET_COMMAND_KIND, RETIRE_CODE_HOST_COMMAND_KIND, type Acknowledgement, type Command, type Lane } from "./protocol.ts";
+import {
+  CODE_HOST_FACET_COMMAND_KIND, FACET_COMMAND_KIND, RETIRE_CODE_HOST_COMMAND_KIND, SEAT_COMMAND_KIND,
+  type Acknowledgement, type Command, type Lane,
+} from "./protocol.ts";
+import type { SeatKeeper } from "./seat/keeper.ts";
 import type { TestimonyState } from "./testimony.ts";
 
 export type CommandContext = {
@@ -13,6 +17,7 @@ export type CommandContext = {
   idleness: IdlenessWindow;
   seeder: ProviderInstanceSeeder;
   codeHost?: Pick<GitCredentialStore, "replace" | "offerDefault" | "scopePairing">;
+  seats?: Pick<SeatKeeper, "accept">;
   privateKey: KeyObject;
   now: () => number;
   setPaused: (paused: boolean) => boolean;
@@ -177,12 +182,16 @@ async function handle(command: Command, ctx: CommandContext): Promise<string | n
       ctx.testimony.witnessCodeHost({ principalId: command.principalId, commandId: command.commandId, status, expiresAt });
       return null;
     }
+    case SEAT_COMMAND_KIND:
+      return ctx.seats ? ctx.seats.accept(command) : "workspace-seat-unavailable";
   }
 }
 
 export async function dispatch(command: Command, lane: Lane, ctx: CommandContext): Promise<Acknowledgement> {
   const codeHost = command.kind === CODE_HOST_FACET_COMMAND_KIND || command.kind === RETIRE_CODE_HOST_COMMAND_KIND;
-  const detail = codeHost && lane !== "custodian" ? "code-host-command-lane-refused" : await handle(command, ctx).catch(safeErrorName);
+  const detail = codeHost && lane !== "custodian" ? "code-host-command-lane-refused"
+    : command.kind === SEAT_COMMAND_KIND && lane !== "custodian" ? "seat-command-lane-refused"
+    : await handle(command, ctx).catch(safeErrorName);
   return acknowledgement(command.commandId, command.kind, lane, detail, ctx.now());
 }
 

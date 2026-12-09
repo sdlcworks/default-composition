@@ -104,7 +104,7 @@ export async function brokerFixture(t: TestContext, overrides: NodeJS.ProcessEnv
     assert.equal(url.hostname, `${machineName}.${MACHINE_DOMAIN}`);
     const result = await machine(url.pathname + url.search, { machineName });
     assert.equal(result.status, 302);
-    assert.equal(result.headers.location, "/");
+    assert.equal(result.headers.location, "/#");
     const setCookie = result.headers["set-cookie"]?.[0];
     assert.match(setCookie ?? "", /^__Host-machine-edge=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Lax$/);
     const cookie = setCookie!.split(";")[0];
@@ -117,7 +117,7 @@ export async function brokerFixture(t: TestContext, overrides: NodeJS.ProcessEnv
   }
 
   return {
-    config, platform, machines, registration, port, machine, apex, begin, callback, handoff, signIn,
+    oauth, now: () => now, config, platform, machines, registration, port, machine, apex, begin, callback, handoff, signIn,
     adeRequests, relayRequests, upgrades, machineSockets, adeConnections: () => adeConnections,
     advance: (seconds: number) => { now += seconds * 1000; },
   };

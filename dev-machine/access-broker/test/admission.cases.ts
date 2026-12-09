@@ -63,7 +63,7 @@ test("resting, waking and retired machines convey the member to the console", as
     broker.machines.put({ ...broker.registration, standing });
     const result = await broker.machine("/", { cookie: session.paired });
     assert.equal(result.status, 302);
-    assert.equal(result.headers.location, "https://console.example.test/machines/alpha");
+    assert.equal(result.headers.location, "https://console.example.test/machines/alpha#");
   }
   assert.equal(broker.adeConnections(), 0);
 });
@@ -77,7 +77,7 @@ test("unreachable private addresses convey the member to the console", async (t)
   broker.machines.put({ ...broker.registration, private: { ...broker.registration.private, adePort: port } });
   const result = await broker.machine("/", { cookie: session.paired });
   assert.equal(result.status, 302);
-  assert.equal(result.headers.location, "https://console.example.test/machines/alpha");
+  assert.equal(result.headers.location, "https://console.example.test/machines/alpha#");
 });
 
 test("only the configured front can supply the forwarded host and protocol", async (t) => {
@@ -132,6 +132,6 @@ test("an admitted co-worker is conveyed to the console when the holder has not s
   const coWorker = await broker.signIn();
   const reply = await broker.machine("/", { cookie: coWorker.paired });
   assert.equal(reply.status, 302);
-  assert.equal(reply.headers.location, "https://console.example.test/machines/alpha");
+  assert.equal(reply.headers.location, "https://console.example.test/machines/alpha#");
   assert.equal(broker.adeConnections(), 0);
 });

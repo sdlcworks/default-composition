@@ -17,10 +17,11 @@ import { mintPairing } from "./pairing/mint.ts";
 import { bindEnvironmentKey, generateEnvironmentKey } from "./pairing/seal.ts";
 import type { Signal } from "./protocol.ts";
 import { startCallbackRelay } from "./relay/callback.ts";
+import { SeatKeeper } from "./seat/keeper.ts";
 import { readOrchestration } from "./t3/orchestration.ts";
 import {
-  configureAndStart, ensureInstalled, findUser, privateAddress, region, runAsUser,
-  runExecutable, runExecutableBytes, runT3, seedFoundingThread, startFoundingThread, stopService,
+  configureAndStart, ensureInstalled, findUser, healthy, privateAddress, region, runAsUser,
+  runExecutable, runExecutableBytes, runT3, runUserScript, seedFoundingThread, startFoundingThread, stopService,
 } from "./t3/service.ts";
 import { TestimonyState } from "./testimony.ts";
 
@@ -32,6 +33,7 @@ type SupervisorDependencies = {
   channel: SupervisorChannel;
   seeder: ProviderInstanceSeeder;
   codeHost?: GitCredentialStore;
+  seats?: (testimony: TestimonyState) => Pick<SeatKeeper, "accept">;
   consumption: ConsumptionReader;
   install: () => Promise<void>;
   address: () => Promise<string>;
@@ -103,7 +105,8 @@ export async function runSupervisor(config: SupervisorConfig, deps: SupervisorDe
   };
 
   const ctx: CommandContext = {
-    testimony, idleness, seeder: deps.seeder, codeHost: deps.codeHost, now, privateKey: deps.environmentKey.privateKey,
+    testimony, idleness, seeder: deps.seeder, codeHost: deps.codeHost, seats: deps.seats?.(testimony), now,
+    privateKey: deps.environmentKey.privateKey,
     setPaused(next) {
       const previous = paused;
       paused = next;
@@ -233,6 +236,28 @@ async function main(): Promise<void> {
       await runSupervisor(config, {
         bootId, environmentKey, channel: createS3Channel(config, awsRegion),
         seeder: new UndiscoveredSeeder(), codeHost, consumption: new UnavailableConsumption(),
+        seats: testimony => new SeatKeeper({
+          stateDir: STATE_DIR, environmentPublicKey: environmentKey.publicKey, now: Date.now,
+          witness: witness => testimony.witnessSeat(witness), report,
+          machine: {
+            home: user.home,
+            userScript: (script, args, timeout) => runUserScript(config, user, runExecutable, script, args, timeout),
+            git: (args, timeout, principal) => runAsUser(config, user, runExecutable, "/usr/bin/env", [
+              "GIT_TERMINAL_PROMPT=0", ...(principal === undefined ? [] : ["SDLC_CODE_HOST_PRINCIPAL=" + principal]), config.binGit, ...args,
+            ], timeout),
+            credential: principal => codeHost.standing(principal, Date.now()),
+          },
+          editor: {
+            origin() {
+              const listen = testimony.readiness.state === "ready" ? testimony.readiness.listen : null;
+              return listen ? "http://" + listen.host + ":" + listen.adePort : null;
+            },
+            healthy: origin => healthy(new URL(origin).hostname, Number(new URL(origin).port), fetch),
+            t3: (args, timeout) => runT3(config, user, runExecutable, args, timeout),
+            fetch,
+            socket: url => new WebSocket(url),
+          },
+        }),
         install: () => ensureInstalled(config, user, { run: runExecutable }),
         address: () => privateAddress(fetch),
         async serve(host) {

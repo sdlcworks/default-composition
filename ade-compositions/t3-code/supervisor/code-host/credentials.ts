@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, chown, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, chown, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hasKeys, isTimestamp } from "../protocol.ts";
@@ -7,6 +7,7 @@ import { hasKeys, isTimestamp } from "../protocol.ts";
 type Connection = { host: "github"; account: string; token: string; expires_at: string };
 export type CodeHostFacet = { principal: string; connections: Connection[] };
 export type CredentialRecord = Connection | { status: "withdrawn" | "expired" };
+export type CredentialStanding = "configured" | "withdrawn" | "expired" | "absent";
 
 function credentialField(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && !/[\u0000-\u001f\u007f]/.test(value);
@@ -83,6 +84,27 @@ export class GitCredentialStore {
     } finally {
       data.fill(0);
       await rm(temporary, { force: true });
+    }
+  }
+
+  async standing(principal: string, nowMs: number): Promise<CredentialStanding> {
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(credentialPath(this.#directory, principal));
+    } catch {
+      return "absent";
+    }
+    try {
+      const record: unknown = JSON.parse(bytes.toString("utf8"));
+      if (hasKeys(record, ["status"])) return record.status === "withdrawn" ? "withdrawn" : "expired";
+      if (hasKeys(record, ["host", "account", "token", "expires_at"]) && isTimestamp(record.expires_at)) {
+        return Date.parse(record.expires_at) > nowMs ? "configured" : "expired";
+      }
+      return "absent";
+    } catch {
+      return "absent";
+    } finally {
+      bytes.fill(0);
     }
   }
 

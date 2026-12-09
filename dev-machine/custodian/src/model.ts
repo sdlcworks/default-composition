@@ -1,4 +1,8 @@
-import type { CodeHostWitness, Command, SupervisorTestimony, Tokens } from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+import type {
+  CodeHostWitness, Command, ConfirmedSeatRoot, SeatCommand, SeatRefusal as GuestSeatRefusal, SeatStage, SeatWitness, SupervisorTestimony, Tokens,
+} from "../../../ade-compositions/t3-code/supervisor/protocol.ts";
+
+export type { ConfirmedSeatRoot, SeatCommand, SeatStage, SeatWitness };
 import type { MachineRegistration } from "../../access-broker/src/machines.ts";
 import type { CONFIDENTIAL_INPUT_COGNITION } from "./constants.ts";
 
@@ -91,6 +95,32 @@ export type CodeHostDelivery = {
   retired?: "withdrawn" | "expired";
 };
 
+export type SeatSelectionRoot = {
+  path: string; provider: "github"; owner: string; repository: string; trackedBranch: string; revision: string;
+};
+export type SeatConveyance = {
+  seatId: string;
+  epoch: number;
+  workspaceId: string;
+  principalId: string;
+  machineReservation: string;
+  selection: { workspaceId: string; branchName: string; title?: string; preparationIdentity: string; roots: SeatSelectionRoot[] };
+};
+export type SeatRefusal = GuestSeatRefusal | "machine-unavailable" | "machine-upgrade-required";
+export type SeatObservation = {
+  seatId: string;
+  epoch: number;
+  conductionId: string;
+  stage: SeatStage;
+  at: string;
+  refusal?: SeatRefusal;
+  coordinate?: string;
+  roots?: ConfirmedSeatRoot[];
+};
+export type SeatRecord = {
+  epoch: number; machineKey: string; taskId: string; environmentPublicKey?: string; observed?: SeatStage; settled?: true;
+};
+
 export type CustodianState = {
   attested: Record<string, AttestedSample>;
   pendingUsage: Record<string, { sample: AttestedSample; fact: CognitionUsageFact }>;
@@ -105,12 +135,13 @@ export type CustodianState = {
   sentCommands: Record<string, true>;
   codeHost: Record<string, CodeHostDelivery>;
   upgrades: Record<string, { actId: string; predecessor: string; input: OpenAndDispatchInput }>;
+  seats: Record<string, SeatRecord>;
 };
 
 export function emptyState(): CustodianState {
   return {
     attested: {}, pendingUsage: {}, pairing: {}, pairingCleanup: {}, lastAddress: {}, registrations: {}, machines: {}, retired: {},
-    presence: {}, outcomes: {}, sentCommands: {}, codeHost: {}, upgrades: {},
+    presence: {}, outcomes: {}, sentCommands: {}, codeHost: {}, upgrades: {}, seats: {},
   };
 }
 
@@ -139,6 +170,8 @@ export type World = {
   upgradeEnabled?: boolean;
   brokerAddress?: string;
   brokerMachineDomain?: string;
+  seats?: SeatConveyance[];
+  seatsUnavailable?: string;
 };
 
 export type Action = { machineKey: string } & (
@@ -163,4 +196,6 @@ export type Action = { machineKey: string } & (
       acknowledgements: SupervisorTestimony["acknowledgements"];
     }
   | { kind: "SendCommand"; address: LaneAddress; taskId: string; command: Command }
+  | { kind: "ConveySeat"; seat: SeatConveyance; taskId: string; address: LaneAddress; environmentPublicKey: string }
+  | { kind: "ObserveSeat"; observation: SeatObservation; record: SeatRecord }
 );

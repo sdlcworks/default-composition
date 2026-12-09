@@ -1,15 +1,22 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, STATUS_CODES, type IncomingMessage, type OutgoingHttpHeaders, type Server } from "node:http";
 import type { BrokerConfig } from "./config.ts";
-import { BROKER_CALLBACK_PATH, BROKER_HANDOFF_PATH, CALLBACK_RELAY_PATH, MACHINE_NAME_PATTERN, OAUTH_STATE_BYTES } from "./constants.ts";
+import {
+  ADE_PAIR_PATH, ADMISSION_INTENT_PATTERN, ADMISSION_OPERATIONS, BROKER_ADMISSION_PATH, BROKER_ADMIT_PATH,
+  BROKER_CALLBACK_PATH, BROKER_HANDOFF_PATH, CALLBACK_RELAY_PATH, CONSOLE_ADMISSION_FRAGMENT,
+  CONSOLE_PAIRING_RESTART_FRAGMENT, MACHINE_NAME_PATTERN, MAX_ADMISSION_REQUEST_BYTES, OAUTH_STATE_BYTES,
+} from "./constants.ts";
 import { admitsPrincipal, type MachineRegistry, type MachineRegistration } from "./machines.ts";
 import { PlatformUnavailable } from "./oauth.ts";
 import { createPkce, randomToken } from "./pkce.ts";
 import { resolvePrincipal } from "./principal.ts";
 import { forwardHttp, forwardUpgrade, type ForwardedRequest, type PrivateTarget } from "./proxy.ts";
 import type { PlatformOAuth } from "./registration.ts";
-import { EdgeSessions, HandoffTickets, OAuthTransactions, sessionCookie, sessionIdFromCookie, type EdgeSession } from "./sessions.ts";
+import {
+  AdmissionCodes, EdgeSessions, HandoffTickets, OAuthTransactions, sessionCookie, sessionIdFromCookie, type EdgeSession,
+} from "./sessions.ts";
 
-type Reply = { status: number; body?: string; location?: string; cookie?: string };
+type Reply = { status: number; body?: string; location?: string; cookie?: string; json?: boolean; allowOrigin?: string };
 type Decision = Reply | { session: EdgeSession; target: PrivateTarget; forward: ForwardedRequest; conveyance: Reply };
 
 const NOT_FOUND: Reply = { status: 404, body: "This machine is unavailable." };
@@ -19,17 +26,41 @@ const UNAVAILABLE: Reply = { status: 503, body: "The platform sign-in service is
 const UNAUTHORIZED: Reply = { status: 401 };
 
 function redirect(location: string, cookie?: string): Reply {
-  return { status: 302, location, cookie };
+  return { status: 302, location: location.includes("#") ? location : location + "#", cookie };
 }
 
 function headers(reply: Reply): OutgoingHttpHeaders {
   return {
     "cache-control": "no-store",
     "referrer-policy": "no-referrer",
-    "content-type": "text/plain; charset=utf-8",
+    "content-type": reply.json ? "application/json" : "text/plain; charset=utf-8",
     ...(reply.location ? { location: reply.location } : {}),
     ...(reply.cookie ? { "set-cookie": reply.cookie } : {}),
+    ...(reply.allowOrigin ? { "access-control-allow-origin": reply.allowOrigin, vary: "Origin" } : {}),
   };
+}
+
+function intentDigest(intent: string): string {
+  return createHash("sha256").update(intent).digest("base64url");
+}
+
+function sameText(left: string, right: string): boolean {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+async function readForm(req: IncomingMessage): Promise<URLSearchParams | undefined> {
+  const type = singleHeader(req, "content-type")?.split(";")[0]?.trim().toLowerCase();
+  if (type !== "application/x-www-form-urlencoded") return;
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_ADMISSION_REQUEST_BYTES) return;
+    chunks.push(chunk);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
 function singleHeader(req: IncomingMessage, name: string): string | undefined {
@@ -82,15 +113,19 @@ export function createPublicServer(
 ): Server {
   const transactions = new OAuthTransactions();
   const handoffs = new HandoffTickets();
+  const admissions = new AdmissionCodes();
   const sessions = new EdgeSessions((id, token) => oauth.refresh(id, token), now);
   const apex = new URL(config.apexOrigin);
   const suffix = `.${config.machineDomain}`;
 
-  function signIn(machineName: string, returnPath: string): Reply {
+  const consoleReturn = `${config.consoleOrigin}/`;
+
+  function signIn(machineName: string, returnPath: string, composed = false): Reply {
     const state = randomToken(OAUTH_STATE_BYTES);
     const { verifier, challenge } = createPkce();
     const authorization = oauth.authorize(state, challenge);
-    transactions.start(state, { machineName, returnPath, verifier, clientId: authorization.clientId }, now());
+    const path = composed || /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\/?$/.test(returnPath) ? returnPath : "/";
+    transactions.start(state, { machineName, returnPath: path, verifier, clientId: authorization.clientId }, now());
     return redirect(authorization.url);
   }
 
@@ -106,11 +141,63 @@ export function createPublicServer(
       const session = sessions.create({
         machineName: transaction.machineName, principalId, clientId: transaction.clientId, tokens, requestedAt,
       });
-      const ticket = handoffs.issue(session, now());
+      const ticket = handoffs.issue(session, transaction.returnPath, now());
       return redirect(`https://${session.machineName}${suffix}${BROKER_HANDOFF_PATH}?ticket=${ticket}`);
     } catch (error) {
       return error instanceof PlatformUnavailable ? UNAVAILABLE : EXPIRED;
     }
+  }
+
+  function admissionRequest(query: URLSearchParams): { operation: string; intent: string } | undefined {
+    const operation = uniqueParam(query, "operation");
+    const intent = uniqueParam(query, "intent");
+    if ([...query.keys()].length !== 2 || !operation || !intent) return;
+    if (!ADMISSION_OPERATIONS.some((known) => known === operation) || !ADMISSION_INTENT_PATTERN.test(intent)) return;
+    return { operation, intent };
+  }
+
+  async function admit(req: IncomingMessage, label: string, query: URLSearchParams): Promise<Reply> {
+    const request = admissionRequest(query);
+    if (!request) return EXPIRED;
+    const session = sessions.get(sessionIdFromCookie(req.headers.cookie), label);
+    const admitted = session && await sessions.renewIfDue(session, now());
+    const registration = machines.get(label);
+    if (!registration) return NOT_FOUND;
+    if (registration.standing === "retired" && (!admitted || !admitsPrincipal(registration, session.principalId))) {
+      return NOT_FOUND;
+    }
+    if (!admitted) {
+      const params = new URLSearchParams({ operation: request.operation, intent: request.intent });
+      return signIn(label, `${BROKER_ADMIT_PATH}?${params}`, true);
+    }
+    if (!admitsPrincipal(registration, session.principalId)) return WRONG_MEMBER;
+    const code = admissions.issue({
+      sessionId: session.id, machineName: label, principalId: session.principalId,
+      operation: request.operation, intentDigest: request.intent,
+    }, now());
+    return redirect(`${consoleReturn}#${CONSOLE_ADMISSION_FRAGMENT}=${code}`);
+  }
+
+  async function confirmAdmission(req: IncomingMessage, label: string): Promise<Reply> {
+    if (singleHeader(req, "origin") !== config.consoleOrigin) return { status: 403 };
+    const refused: Reply = { status: 400, json: true, allowOrigin: config.consoleOrigin, body: JSON.stringify({ error: "admission-expired" }) };
+    const form = await readForm(req);
+    if (!form || [...form.keys()].length !== 2) return refused;
+    const code = uniqueParam(form, "code");
+    const intent = uniqueParam(form, "intent");
+    if (!code || !intent) return refused;
+    const admission = admissions.consume(code, label, now());
+    if (!admission || !sameText(admission.intentDigest, intentDigest(intent))) return refused;
+    const registration = machines.get(label);
+    const session = sessions.get(admission.sessionId, label);
+    if (!registration || registration.standing === "retired" || !session
+      || session.principalId !== admission.principalId || !admitsPrincipal(registration, admission.principalId)) {
+      return refused;
+    }
+    return {
+      status: 200, json: true, allowOrigin: config.consoleOrigin,
+      body: JSON.stringify({ machineName: label, principalId: admission.principalId, operation: admission.operation }),
+    };
   }
 
   async function decide(req: IncomingMessage, upgrade = false): Promise<Decision> {
@@ -131,12 +218,19 @@ export function createPublicServer(
     const registered = machines.get(machineName);
     if (!registered) return NOT_FOUND;
 
+    if (!preview && destination.path === BROKER_ADMIT_PATH) {
+      return !upgrade && req.method === "GET" ? admit(req, label, destination.query) : NOT_FOUND;
+    }
+    if (!preview && destination.path === BROKER_ADMISSION_PATH) {
+      return !upgrade && req.method === "POST" && !destination.query.size ? confirmAdmission(req, label) : NOT_FOUND;
+    }
+
     if (destination.path === BROKER_HANDOFF_PATH) {
       const ticket = !upgrade && req.method === "GET" ? uniqueParam(destination.query, "ticket") : undefined;
-      const id = ticket ? handoffs.consume(ticket, label, now()) : undefined;
-      const session = sessions.get(id, label);
+      const handoff = ticket ? handoffs.consume(ticket, label, now()) : undefined;
+      const session = sessions.get(handoff?.sessionId, label);
       if (registered.standing === "retired" && !admitsPrincipal(registered, session?.principalId)) return NOT_FOUND;
-      return session ? redirect("/", sessionCookie(session.id)) : EXPIRED;
+      return session && handoff ? redirect(handoff.returnPath, sessionCookie(session.id)) : EXPIRED;
     }
 
     const session = sessions.get(sessionIdFromCookie(req.headers.cookie), label);
@@ -151,7 +245,12 @@ export function createPublicServer(
       return NOT_FOUND;
     }
     if (!admitted) {
-      return !upgrade && (req.method === "GET" || req.method === "HEAD") ? signIn(label, destination.raw) : UNAUTHORIZED;
+      if (upgrade || (req.method !== "GET" && req.method !== "HEAD")) return UNAUTHORIZED;
+      if (!preview && destination.path === ADE_PAIR_PATH) {
+        const params = new URLSearchParams({ [CONSOLE_PAIRING_RESTART_FRAGMENT]: "restart", machine: label });
+        return redirect(`${consoleReturn}#${params}`);
+      }
+      return signIn(label, destination.raw);
     }
     if (!admitsPrincipal(registration, session.principalId)) return WRONG_MEMBER;
 

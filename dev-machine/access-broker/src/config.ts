@@ -19,6 +19,7 @@ export type BrokerConfig = {
   adminToken: string;
   isTrustedFront: (address: string | undefined) => boolean;
   consoleMachineUrl: string;
+  consoleOrigin: string;
 };
 
 export function isLoopback(url: URL): boolean {
@@ -59,7 +60,10 @@ function frontTrust(value: string): BrokerConfig["isTrustedFront"] | undefined {
 function consoleTemplate(value: string): string | undefined {
   if (!/^https:\/\//i.test(value) || /[\x00-\x20\x7f]/.test(value) || !value.includes("{machineName}")) return;
   const url = URL.parse(value.replaceAll("{machineName}", "machine"));
-  if (url?.protocol === "https:" && !url.username && !url.password) return value;
+  const other = URL.parse(value.replaceAll("{machineName}", "other"));
+  if (url?.protocol === "https:" && !url.username && !url.password && !url.hash && other?.origin === url.origin) {
+    return value;
+  }
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): BrokerConfig {
@@ -75,6 +79,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): BrokerConfig {
     const parsed = port(value);
     if (parsed !== listenPort) return parsed;
   });
+  const consoleMachineUrl = required("BROKER_CONSOLE_MACHINE_URL", consoleTemplate);
   return {
     apexOrigin: required("BROKER_APEX_ORIGIN", (value) => origin(value, false)),
     machineDomain: required("BROKER_MACHINE_DOMAIN", (value) => {
@@ -90,6 +95,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): BrokerConfig {
     adminListenPort,
     adminToken: required("BROKER_ADMIN_TOKEN", (value) => BEARER_TOKEN_PATTERN.test(value) ? value : undefined),
     isTrustedFront: required("BROKER_TRUSTED_FRONT_CIDRS", frontTrust),
-    consoleMachineUrl: required("BROKER_CONSOLE_MACHINE_URL", consoleTemplate),
+    consoleMachineUrl,
+    consoleOrigin: new URL(consoleMachineUrl.replaceAll("{machineName}", "machine")).origin,
   };
 }

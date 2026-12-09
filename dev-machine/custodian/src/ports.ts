@@ -2,7 +2,8 @@ import type { Command, SealedEnvelope, SupervisorTestimony } from "../../../ade-
 import type { MachineRegistration } from "../../access-broker/src/machines.ts";
 import type {
   Allocation, CognitionUsageFact, CompositionRelease, CustodianState, Demand, LaneAddress, MachineIdentity,
-  MemberAct, OpenAndDispatchInput, Outcome, Presence, RetireSignal, RetirementCause, SpanView, SuspensionBasis,
+  MemberAct, OpenAndDispatchInput, Outcome, Presence, RetireSignal, RetirementCause, SeatConveyance, SeatObservation,
+  SpanView, SuspensionBasis,
 } from "./model.ts";
 
 export interface EntitlementReader {
@@ -57,6 +58,12 @@ export interface CodeHostFacetSource {
     observedExpiredAt?: string;
   }): Promise<{ sealed: SealedEnvelope; expiresAt: string }>;
 }
+export interface SeatConveyanceSource {
+  pending(): Promise<SeatConveyance[]>;
+}
+export interface SeatObserver {
+  observe(seatId: string, observation: SeatObservation): Promise<void>;
+}
 export interface Clock {
   now(): number;
 }
@@ -77,6 +84,8 @@ export type Ports = {
   usage: UsageAttestor;
   custody: CustodyWatcher;
   codeHost: CodeHostFacetSource;
+  seats: SeatConveyanceSource;
+  seatObserver: SeatObserver;
   clock: Clock;
   state: StateStore;
 };

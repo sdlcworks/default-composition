@@ -26,6 +26,12 @@ test("SC-1 lifecycle commands accept only their declared fields and values", () 
     { version, commandId, kind: "provided-cognition-facet", sealed },
     { version, commandId, kind: "member-code-host-facet", sealed },
     { version, commandId, kind: "retire-code-host-facet", principalId: "principal" },
+    {
+      version, commandId: "5f0c7a52-3c1e-4c55-9d8e-1a2b3c4d5e6f-1", kind: "workspace-seat", seatId: "5f0c7a52-3c1e-4c55-9d8e-1a2b3c4d5e6f",
+      epoch: 1, principalId: "principal", workspaceId: "0d6f8f4e-7b1a-4d8c-9a3e-6f5e4d3c2b1a",
+      roots: [{ path: "main/app", provider: "github", owner: "acme", repository: "app", revision: "a".repeat(40) }],
+      environmentPublicKey: publicKey,
+    },
   ];
   assert.equal(SUPERVISOR_COMMAND_KEY, "supervisor/commands/{lane}/{seq20}.json");
   assert.deepEqual(SUPERVISOR_COMMAND_KINDS, commands.map(({ kind }) => kind));
@@ -56,6 +62,29 @@ test("SC-1 testimony enforces exact nested shapes, timestamp and sequence bounds
   assert.throws(() => parseTestimony({ ...testimony, reportedAt: "yesterday" }));
   assert.throws(() => parseTestimony({ ...testimony, reportedAt: "2026-02-30T00:00:00Z" }));
   assert.throws(() => parseTestimony({ ...testimony, cognition: { ...testimony.cognition, extra: true } }));
+
+  const seat = {
+    seatId: "5f0c7a52-3c1e-4c55-9d8e-1a2b3c4d5e6f", epoch: 1, stage: "seated", at, coordinate: "/environment/thread",
+    roots: [{ path: "main/app", baseIdentity: "a".repeat(40), remote: "https://github.com/acme/app" }], refusal: null,
+  } as const;
+  const pending = { ...seat, seatId: "0d6f8f4e-7b1a-4d8c-9a3e-6f5e4d3c2b1a", stage: "materializing", coordinate: null, roots: [] } as const;
+  assert.deepEqual(parseTestimony({ ...testimony, seats: [seat, pending] }, 2), { ...testimony, seats: [seat, pending] });
+  for (const seats of [
+    [],
+    [seat, seat],
+    [{ ...seat, coordinate: null }],
+    [{ ...seat, coordinate: "/environment/thread?x=1" }],
+    [{ ...pending, coordinate: "/environment/thread" }],
+    [{ ...pending, stage: "refused" }],
+    [{ ...pending, stage: "refused", refusal: "machine-unavailable" }],
+    [{ ...pending, refusal: "editor-unready" }],
+    [{ ...pending, roots: seat.roots }],
+    [{ ...seat, roots: [{ ...seat.roots[0], baseIdentity: "main" }] }],
+    [{ ...seat, epoch: 0 }],
+    [{ ...seat, extra: true }],
+  ]) {
+    assert.throws(() => parseTestimony({ ...testimony, seats }, 2), /testimony-malformed/);
+  }
 });
 
 test("SC-1 reports the newest 64 acknowledgements with unique command IDs", () => {

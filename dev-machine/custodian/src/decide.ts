@@ -10,6 +10,7 @@ import type {
 } from "./model.ts";
 import { machineKey, machineName, reservationKey, sha256hex } from "./names.ts";
 import { readPolicy, type Policy } from "./policy.ts";
+import { appendSeats } from "./seats.ts";
 
 const served = { kind: "served" } as const;
 const refused = (name: string): Outcome => ({ kind: "refused", name });
@@ -399,6 +400,7 @@ export function decide(world: World): Action[] {
     }
   }
 
+  appendSeats(actions, world, identities);
   for (const actId of Object.keys(world.state.pairing).sort()) {
     const demand = world.state.pairing[actId];
     if (!seen.has(actId) && world.nowMs - demand.startedAt >= PAIRING_WAIT_SECONDS * 1000) {

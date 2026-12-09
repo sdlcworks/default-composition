@@ -13,7 +13,7 @@ import { offeringConfigurationSchema, parseMemberAllocation, resolveCognitionBin
 
 const requiredConfiguration = {
   realization: "publisher/aws-ec2",
-  composition_package: "composition-t3-code",
+  composition_package: "composition-package-t3-code",
   span_ceiling_seconds: 7200,
   rest_horizon_seconds: 900,
   dormancy_retention_seconds: 86400,
@@ -178,7 +178,7 @@ const designation = {
   closureIdentity: "closure-v2",
 };
 const liveDesignation = async (packageName: string) => {
-  assert.equal(packageName, "composition-t3-code");
+  assert.equal(packageName, "composition-package-t3-code");
   return designation;
 };
 const compositionSource = createCompositionSource(defaultConfiguration.composition_package, liveDesignation);
@@ -199,7 +199,7 @@ test("derives all opening coordinates from approval and the component relationsh
       organization_id: "company",
       machine: { offering_component: "engineering-machine", holder_principal: "member", worktopic_ref: "PX-42" },
       anchor: { project: "ledger-project", branch: "trunk" },
-      composition: { reference: "composition-t3-code:v2", digest: "a".repeat(64) },
+      composition: { reference: "composition-package-t3-code:v2", digest: "a".repeat(64) },
       provider_relationship: "engineering-machine",
       allocation_evidence: { revision_witness: "revision-7" },
       lifecycle: { span_ceiling_seconds: 7200, recovery_grade: "disk-only" },
@@ -219,7 +219,7 @@ test("holds a predecessor pin on a successor and resolves live when the policy i
   const continuation = {
     taskId: "span-1",
     composition: {
-      releaseId: "composition-t3-code:v1", snapshotDigest: "b".repeat(64),
+      releaseId: "composition-package-t3-code:v1", snapshotDigest: "b".repeat(64),
       snapshotLocator: "s3://artifacts/t3-code-v1", definitionPath: designation.definitionPath,
       closureIdentity: "closure-v1",
     },
@@ -229,27 +229,27 @@ test("holds a predecessor pin on a successor and resolves live when the policy i
   });
   assert.equal(held.reservationIdentity, "machine:company:member");
   assert.deepEqual(held.payload.machine, { offering_component: "engineering-machine", holder_principal: "member" });
-  assert.deepEqual(held.payload.composition, { reference: "composition-t3-code:v1", digest: "b".repeat(64) });
+  assert.deepEqual(held.payload.composition, { reference: "composition-package-t3-code:v1", digest: "b".repeat(64) });
   assert.equal(held.payload.lifecycle.continuation_of, "span-1");
 
   const current = await deriveConductionOpen({
     ...seat, configuration: { ...seat.configuration, composition_version_policy: "current", recovery_grade: "resumable" },
   }, { ...opening, continuation }, compositionSource);
-  assert.deepEqual(current.payload.composition, { reference: "composition-t3-code:v2", digest: "a".repeat(64) });
+  assert.deepEqual(current.payload.composition, { reference: "composition-package-t3-code:v2", digest: "a".repeat(64) });
   assert.deepEqual(current.payload.lifecycle, { span_ceiling_seconds: 7200, recovery_grade: "resumable", continuation_of: "span-1" });
 });
 
 test("feeds E4 the live designation's immutable artifact and refuses unresolved pins", async () => {
   const source: CompositionSource = compositionSource;
   assert.deepEqual(await source.current(), {
-    releaseId: "composition-t3-code:v2",
+    releaseId: "composition-package-t3-code:v2",
     snapshotDigest: "a".repeat(64),
     snapshotLocator: "s3://artifacts/t3-code-v2",
     definitionPath: "ade-compositions/t3-code",
     closureIdentity: "closure-v2",
   });
   for (const unavailable of [null, { ...designation, archive_sha256: "" }]) {
-    await assert.rejects(createCompositionSource("composition-t3-code", async () => unavailable).current(),
+    await assert.rejects(createCompositionSource("composition-package-t3-code", async () => unavailable).current(),
       { message: "composition-unresolvable" });
   }
 });

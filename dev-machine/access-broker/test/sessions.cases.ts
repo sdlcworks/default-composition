@@ -7,6 +7,19 @@ import { setTimeout as delay } from "node:timers/promises";
 import { brokerFixture, openUpgrade, PAIRING } from "./broker-fixture.ts";
 import { ACCESS_TOKEN, REFRESH_TOKEN } from "./platform-fixture.ts";
 
+test("the one-time handoff restores a machine-local page after sign-in", async (t) => {
+  const broker = await brokerFixture(t);
+  const selected = "/threads/environment-5/thread_9";
+  for (const [requested, expected] of [[selected, selected + "#"], ["//other.example/page", "/#"], ["/other?ticket=private", "/#"]]) {
+    const ticket = await broker.handoff(await broker.begin("alpha", requested));
+    const handoff = ticket.pathname + ticket.search;
+    const result = await broker.machine(handoff);
+    assert.equal(result.status, 302);
+    assert.equal(result.headers.location, expected);
+    assert.equal((await broker.machine(handoff)).status, 400);
+  }
+});
+
 test("cookies, handoffs and replacement sessions stay bound to their machine name", async (t) => {
   const broker = await brokerFixture(t);
   broker.machines.put({ ...broker.registration, machineName: "beta" });

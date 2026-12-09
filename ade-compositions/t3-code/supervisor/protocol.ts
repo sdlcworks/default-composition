@@ -7,10 +7,21 @@ export const SUPERVISOR_PROTOCOL_VERSION = 1;
 export const FACET_COMMAND_KIND = "provided-cognition-facet";
 export const CODE_HOST_FACET_COMMAND_KIND = "member-code-host-facet";
 export const RETIRE_CODE_HOST_COMMAND_KIND = "retire-code-host-facet";
+export const SEAT_COMMAND_KIND = "workspace-seat";
 export const SUPERVISOR_COMMAND_KINDS = [
   "pause", "resume", "cancel", "pairing-mint", "retire-provider-instance", FACET_COMMAND_KIND,
-  CODE_HOST_FACET_COMMAND_KIND, RETIRE_CODE_HOST_COMMAND_KIND,
+  CODE_HOST_FACET_COMMAND_KIND, RETIRE_CODE_HOST_COMMAND_KIND, SEAT_COMMAND_KIND,
 ] as const;
+export const SEAT_ROOT_DIRECTORY = "workspaces";
+export const SEAT_STATE_DIRECTORY = "seats";
+export const MAX_SEAT_ROOTS = 16;
+export const MAX_SEAT_WITNESSES = 64;
+export const SEAT_STAGE_TIMEOUT_MS = 600_000;
+export const SEAT_COORDINATE_PATTERN = /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\/?$/;
+export const MAX_SEAT_COORDINATE_BYTES = 512;
+export const MAX_SEAT_BRANCH_LENGTH = 255;
+export const SEAT_STAGES = ["conveying", "materializing", "seated", "refused", "concluded"] as const;
+export const SEAT_REFUSALS = ["source-credential-absent", "source-unavailable", "placement-divergent", "editor-unready"] as const;
 export const MAX_SEALED_BYTES = 65536;
 
 export type Lane = typeof SUPERVISOR_LANES[number];
@@ -25,7 +36,26 @@ export type Command = CommandIdentity & (
   | { kind: typeof FACET_COMMAND_KIND; sealed: SealedEnvelope }
   | { kind: typeof CODE_HOST_FACET_COMMAND_KIND; sealed: SealedEnvelope; principalId?: string; defaultForMachineUser?: true }
   | { kind: typeof RETIRE_CODE_HOST_COMMAND_KIND; principalId: string; reason?: "connection-expired" }
+  | {
+    kind: typeof SEAT_COMMAND_KIND; seatId: string; epoch: number; principalId: string; workspaceId: string; roots: SeatRoot[];
+    environmentPublicKey: string; branch?: SeatBranch;
+  }
 );
+export type SeatCommand = Extract<Command, { kind: typeof SEAT_COMMAND_KIND }>;
+export type SeatRoot = { path: string; provider: "github"; owner: string; repository: string; revision: string; trackedBranch?: string };
+export type SeatBranch = { title: string; system: string };
+export type SeatStage = typeof SEAT_STAGES[number];
+export type SeatRefusal = typeof SEAT_REFUSALS[number];
+export type ConfirmedSeatRoot = { path: string; baseIdentity: string; remote: string };
+export type SeatWitness = {
+  seatId: string;
+  epoch: number;
+  stage: SeatStage;
+  at: string;
+  coordinate: string | null;
+  roots: ConfirmedSeatRoot[];
+  refusal: SeatRefusal | null;
+};
 
 export type SealedEnvelope = CommandIdentity & { ephemeralPublicKey: string; nonce: string; ciphertext: string; tag: string };
 export type Acknowledgement = {
@@ -73,6 +103,7 @@ export type SupervisorTestimony = {
   };
   acknowledgements: Acknowledgement[];
   codeHost?: CodeHostWitness[];
+  seats?: SeatWitness[];
 };
 
 export class ProtocolError extends Error {
@@ -156,6 +187,7 @@ const COMMAND_FIELDS = {
   [FACET_COMMAND_KIND]: ["sealed"],
   [CODE_HOST_FACET_COMMAND_KIND]: ["sealed"],
   [RETIRE_CODE_HOST_COMMAND_KIND]: ["principalId"],
+  [SEAT_COMMAND_KIND]: ["seatId", "epoch", "principalId", "workspaceId", "roots", "environmentPublicKey"],
 };
 
 function text(value: unknown): value is string {
@@ -164,6 +196,59 @@ function text(value: unknown): value is string {
 
 function principal(value: unknown): value is string {
   return text(value) && value.trim().length > 0 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+function matches(pattern: RegExp, value: unknown): value is string {
+  return typeof value === "string" && pattern.test(value);
+}
+
+const SEAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SEAT_PRINCIPAL = /^[A-Za-z0-9_.:@|-]{1,256}$/;
+const SEAT_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+const SEAT_REPOSITORY_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+const REVISION = /^[0-9a-f]{40}$/;
+
+function seatPath(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 512 && SEAT_PATH.test(value) &&
+    value.split("/").every(segment => segment !== "." && segment !== "..");
+}
+
+function repositoryName(value: unknown): value is string {
+  return matches(SEAT_REPOSITORY_NAME, value) && value !== "." && value !== "..";
+}
+
+export function isSeatCoordinate(value: unknown): value is string {
+  return typeof value === "string" && Buffer.byteLength(value) <= MAX_SEAT_COORDINATE_BYTES && SEAT_COORDINATE_PATTERN.test(value);
+}
+
+function seatRoots(value: unknown): boolean {
+  return Array.isArray(value) && value.length >= 1 && value.length <= MAX_SEAT_ROOTS &&
+    value.every(root => check(root, [
+      "path", "provider", "owner", "repository", "revision", ...(isRecord(root) && Object.hasOwn(root, "trackedBranch") ? ["trackedBranch"] : []),
+    ], row =>
+      seatPath(row.path) && row.provider === "github" && repositoryName(row.owner) &&
+      repositoryName(row.repository) && matches(REVISION, row.revision) &&
+      (!Object.hasOwn(row, "trackedBranch") || branchText(row.trackedBranch, 1)))) &&
+    new Set(value.map(root => root.path)).size === value.length &&
+    value.every(root => value.every(other => other === root || !other.path.startsWith(root.path + "/")));
+}
+
+function branchText(value: unknown, minimum: number): value is string {
+  return typeof value === "string" && value.length >= minimum && value.length <= MAX_SEAT_BRANCH_LENGTH && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+function seatBranch(value: unknown): boolean {
+  return hasKeys(value, ["title", "system"]) && branchText(value.title, 0) && branchText(value.system, 1);
+}
+
+function seatWitness(value: unknown): boolean {
+  return check(value, ["seatId", "epoch", "stage", "at", "coordinate", "roots", "refusal"], row =>
+    matches(SEAT_ID, row.seatId) && isInteger(row.epoch, 1) && oneOf(SEAT_STAGES, row.stage) && isTimestamp(row.at) &&
+    (row.stage === "seated" ? isSeatCoordinate(row.coordinate) : row.coordinate === null) &&
+    (row.stage === "refused" ? oneOf(SEAT_REFUSALS, row.refusal) : row.refusal === null) &&
+    Array.isArray(row.roots) && row.roots.length <= MAX_SEAT_ROOTS && (row.stage === "seated" || row.roots.length === 0) &&
+    row.roots.every(root => check(root, ["path", "baseIdentity", "remote"], confirmed =>
+      seatPath(confirmed.path) && matches(REVISION, confirmed.baseIdentity) && text(confirmed.remote))));
 }
 
 export function parseCommand(value: unknown): Command {
@@ -179,6 +264,10 @@ export function parseCommand(value: unknown): Command {
   if (value.kind === CODE_HOST_FACET_COMMAND_KIND && Object.hasOwn(value, "defaultForMachineUser")) {
     if (value.defaultForMachineUser !== true || !principal(value.principalId)) throw new ProtocolError("command-malformed");
     fields.push("defaultForMachineUser");
+  }
+  if (value.kind === SEAT_COMMAND_KIND && Object.hasOwn(value, "branch")) {
+    if (!seatBranch(value.branch)) throw new ProtocolError("command-malformed");
+    fields.push("branch");
   }
   if (value.kind === RETIRE_CODE_HOST_COMMAND_KIND && Object.hasOwn(value, "reason")) {
     if (value.reason !== "connection-expired") throw new ProtocolError("command-malformed");
@@ -205,6 +294,17 @@ export function parseCommand(value: unknown): Command {
     case FACET_COMMAND_KIND:
     case CODE_HOST_FACET_COMMAND_KIND:
       parseEnvelope(value.sealed, value.commandId);
+      break;
+    case SEAT_COMMAND_KIND:
+      if (!matches(SEAT_ID, value.seatId) || !isInteger(value.epoch, 1) || !matches(SEAT_PRINCIPAL, value.principalId) ||
+          !matches(SEAT_ID, value.workspaceId) || !seatRoots(value.roots) || value.commandId !== value.seatId + "-" + value.epoch) {
+        throw new ProtocolError("command-malformed");
+      }
+      try {
+        x25519Spki(value.environmentPublicKey);
+      } catch {
+        throw new ProtocolError("command-malformed");
+      }
       break;
   }
   return value as Command;
@@ -275,6 +375,14 @@ export function parseTestimony(value: unknown, previousSequence = 0): Supervisor
       throw new ProtocolError("testimony-malformed");
     }
     fields.push("codeHost");
+  }
+  if (isRecord(value) && Object.hasOwn(value, "seats")) {
+    const entries = value.seats;
+    if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_SEAT_WITNESSES || !entries.every(seatWitness) ||
+        new Set(entries.map(entry => entry.seatId)).size !== entries.length) {
+      throw new ProtocolError("testimony-malformed");
+    }
+    fields.push("seats");
   }
   if (!hasKeys(value, fields) || value.version !== SUPERVISOR_PROTOCOL_VERSION ||
       !isTimestamp(value.reportedAt) || !text(value.bootId)) throw new ProtocolError("testimony-malformed");

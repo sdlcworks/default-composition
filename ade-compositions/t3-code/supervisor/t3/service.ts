@@ -83,7 +83,7 @@ export function runT3<Output>(config: SupervisorConfig, user: DevboxUser, run: R
   return runAsUser(config, user, run, join(versionsDir(user), config.t3Version, "t3"), args, timeout, input);
 }
 
-function runUserScript(config: SupervisorConfig, user: DevboxUser, run: Runner, script: string, args: string[], timeout?: number): Promise<string> {
+export function runUserScript(config: SupervisorConfig, user: DevboxUser, run: Runner, script: string, args: string[], timeout?: number): Promise<string> {
   return runAsUser(config, user, run, process.execPath, ["--input-type=commonjs", "-e", script, "--", ...args], timeout);
 }
 
