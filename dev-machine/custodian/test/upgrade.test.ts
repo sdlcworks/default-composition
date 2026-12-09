@@ -64,4 +64,11 @@ test("an upgrade wake reports upgrading until the successor is ready", () => {
 
   view.machines[key].testimony = testimony();
   assert.equal(presence()?.wakingProgress, "ready");
+
+  view.state.presence[key] = decide(view).find(action => action.kind === "PublishPresence")!.presence;
+  view.machines[key].testimony = null;
+  successor.state = "suspended";
+  view.state.presence[key] = decide(view).find(action => action.kind === "PublishPresence")!.presence;
+  successor.state = "executing";
+  assert.equal(presence()?.wakingProgress, "booting");
 });
