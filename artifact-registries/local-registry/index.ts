@@ -6,6 +6,7 @@ import {
   ArtifactRegistry,
   DeploymentArtifactType,
   type ArtifactRegistryFnsDef,
+  type ProviderActor,
   type ProviderWorld,
 } from "@sdlcworks/components";
 import { z } from "zod";
@@ -33,6 +34,7 @@ function docker(args: string[]): void {
 const machineLocalRealization: ArtifactRegistryFnsDef<
   typeof ConfigSchema.shape,
   ProviderWorld<typeof localMacosDeclaration>,
+  ProviderActor<typeof localMacosDeclaration>,
   typeof StateSchema.shape
 > = {
   provision: async ({ config, state }) => {

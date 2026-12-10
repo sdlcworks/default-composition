@@ -5,7 +5,6 @@ import * as cloudflare from "@pulumi/cloudflare";
 import { URLRegister } from "@sdlcworks/components";
 import { PublicCI } from "../../_internal/interfaces";
 import { LOG_PREFIX } from "./constants";
-import { cloudflareProviderFromWorld } from "../../_internal/cloudflare-provider";
 import { ConfigSchema, type Config, isWorkerRecord } from "./schema";
 import {
   buildComponentResultUri,
@@ -36,12 +35,7 @@ register.implement(cloudflareDeclaration, {
 
     const results: Record<string, pulumi.Output<string>> = {};
 
-    const provider = await cloudflareProviderFromWorld(
-      $`cf-provider`,
-      ctx.provider,
-      { aliases: [{ name: $`cloudflare` }] },
-    );
-    const opts = { provider };
+    const opts = { provider: ctx.actor };
 
     const zone = cloudflare.getZoneOutput(
       { filter: { name: config.domain } },

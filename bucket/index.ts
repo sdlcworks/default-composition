@@ -11,9 +11,6 @@ import * as cloudflare from "@pulumi/cloudflare";
 import * as aws from "@pulumi/aws";
 import * as pulumi from "@pulumi/pulumi";
 
-import { cloudflareProviderFromWorld } from "../_internal/cloudflare-provider";
-import { gcloudProviderFromWorld } from "../_internal/gcloud-provider";
-import { awsProviderFromWorld } from "../_internal/aws-provider";
 import gcloudDeclaration from "../providers/gcloud";
 import cloudflareDeclaration from "../providers/cloudflare";
 import awsDeclaration from "../providers/aws";
@@ -166,13 +163,12 @@ component.implement(gcloudDeclaration, {
   initialState: { allocations: {} },
 
   pulumi: async (ctx) => {
-    const { $, state, provider: world } = ctx;
+    const { $, state, actor } = ctx;
     const config = ctx.inputs as unknown as z.infer<typeof ConfigSchema>;
     const location = config.location ?? "us-central1";
     const storageClass = config.storageClass ?? "STANDARD";
-    const gcpProvider = await gcloudProviderFromWorld($`gcloud-provider`, world);
 
-    const gcpOpts: pulumi.CustomResourceOptions = { provider: gcpProvider };
+    const gcpOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     // Generate bucket name and store in state for connection handlers
     const bucketName = $`bucket`;
@@ -384,6 +380,7 @@ component.implement(cloudflareDeclaration, {
     state,
     $,
     provider: world,
+    actor,
   }) => {
     const accountId = world.CLOUDFLARE_ACCOUNT_ID;
     if (!accountId) {
@@ -394,7 +391,7 @@ component.implement(cloudflareDeclaration, {
     const publicAccess: boolean = deploymentConfig.publicAccess === true;
 
     const cfOpts: pulumi.CustomResourceOptions = {
-      provider: await cloudflareProviderFromWorld($`cf-provider-${name}`, world),
+      provider: actor,
     };
 
     const bucket = new cloudflare.R2Bucket(
@@ -629,9 +626,8 @@ component.implement(awsDeclaration, {
     deploymentConfig,
     state,
     $,
-    provider: world,
+    actor,
   }) => {
-    const provider = await awsProviderFromWorld($`aws-provider-${name}`, world);
     const config = (state as any).config as
       | {
           versioning: boolean;
@@ -658,7 +654,7 @@ component.implement(awsDeclaration, {
         : $`s3-${name}`;
     const publicAccess = deploymentConfig?.publicAccess === true;
 
-    const awsOpts: pulumi.CustomResourceOptions = { provider };
+    const awsOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     const bucket = new aws.s3.Bucket(
       $`s3-${name}`,

@@ -14,6 +14,23 @@ definition: >
   validation may also answer unavailable-on-this-world — a capability the
   provider's world cannot afford on its current plane or tier, a named
   standing distinct from refusal of material. A declaration
+  may additionally state, once, its convergence-actor construction — how the
+  acting instrument for the platform's resource-convergence medium, the
+  enactment inside which this estate's declared resources are converged
+  against a world, is constructed from its initialized world-context. The
+  construction is invoked only by the platform's executor standing inside a
+  convergence enactment, over a context initialization has already judged,
+  under an executor-supplied identity; one actor exists per relationship per
+  enactment and dies with the enactment that constructed it. A credentialed
+  relationship whose world is realized through the convergence medium
+  authors the construction once, so no realization converging resources
+  through that medium constructs the world's acting instrument in its own
+  body; a relationship whose world is acted in through its initialized
+  context alone declares none, and an instrument a realization derives from
+  resources it itself realized is that realization's interior, never a world
+  actor. The actor's shape is each declaration's to fix and the software
+  realizing it arrives through this estate's own declared dependencies, so
+  the label stays silent about engines. A declaration
   may additionally state, once, its credential acquisition dialect — how
   durable material for the relationship is acquired from the world by
   authorization instead of by hand: the method kind, the client shape the
@@ -30,13 +47,15 @@ definition: >
   everything true of a world rather than of an entity realized in it has
   exactly one owner; without it a world label is a bare string agreed by
   convention, material is judged nowhere or everywhere, every realization
-  restates the same context construction, acquisition knowledge scatters
+  restates the same context construction and the same acting-instrument
+  construction, acquisition knowledge scatters
   into whatever platform happens to run the flow, and what a world affords
   is discovered only when an act against it fails. A world demanding no
-  material, a world declaring no capability, and a world declaring no
-  acquisition dialect are all valid declarations. Capability identity
-  is declaration-scoped; no capability vocabulary exists outside the
-  declarations.
+  material, a world declaring no capability, a world declaring no
+  convergence-actor construction, and a world declaring no
+  acquisition dialect are all valid declarations.
+  Capability identity is declaration-scoped; no capability vocabulary exists
+  outside the declarations.
 inputs:
   - name: provider-authoring-intent
     boundary: environment/code-host
@@ -44,10 +63,13 @@ inputs:
       The worlds this estate's authors can reach, the labels naming them,
       the material each demands, how that material may be acquired by
       authorization, how its soundness is judged, how a context
-      for acting in each world is built, and the named abilities each world
+      for acting in each world is built, how the acting instrument for the
+      platform's resource-convergence medium is constructed from that
+      context, and the named abilities each world
       affords with the judgment that material affords them. Flows inward
       because a declaration supplies shape and no knowledge: a label, its
-      capabilities and its acquisition dialect exist because an author
+      capabilities, its actor construction and its acquisition dialect
+      exist because an author
       wrote them.
   - name: world-material-selection
     description: >
@@ -62,22 +84,36 @@ outputs:
       Judged authority over the selected AWS account and region: the
       world-context constructed by initialization of admitted material,
       answered per demanded capability, supplied only to infrastructure
-      whose declared realization demands it.
+      whose declared realization demands it — and, inside a convergence
+      enactment, the one convergence actor this declaration constructs over
+      that context, the sole acting instrument through which those
+      realizations declare resources in this world.
   - name: gcloud-control-authority
     description: >
       Judged authority over the selected Google Cloud project and region,
       constructed by initialization and answered per demanded capability,
-      supplied only to infrastructure whose declared realization demands it.
+      supplied only to infrastructure whose declared realization demands
+      it — and, inside a convergence enactment, the one convergence actor
+      this declaration constructs over that context, the sole acting
+      instrument through which those realizations declare resources in this
+      world.
   - name: atlas-control-authority
     description: >
       Judged authority over the selected document-database organization or
       project, constructed by initialization and answered per demanded
-      capability, supplied only to the governed document store.
+      capability, supplied only to the governed document store — and,
+      inside a convergence enactment, the one convergence actor this
+      declaration constructs over that context, the sole acting instrument
+      through which that realization declares resources in this world.
   - name: edge-control-authority
     description: >
       Judged authority over the selected domain zone and its public edge
       account, constructed by initialization and answered per demanded
-      capability, supplied to public-name and edge-delivery infrastructure.
+      capability, supplied to public-name and edge-delivery
+      infrastructure — and, inside a convergence enactment, the one
+      convergence actor this declaration constructs over that context, the
+      sole acting instrument through which those realizations declare
+      resources in this world.
   - name: world-capability-account
     boundary: environment/deployment
     description: >
@@ -89,4 +125,7 @@ outputs:
       Flows outward to the platform that elicits material, renders connect
       affordances, judges bindings and matches capability demands without
       executing any declaration's interior.
+      The convergence-actor construction is absent from this account: it is
+      executable, enactment-bound meaning with no life outside the act that
+      invokes it.
 ---

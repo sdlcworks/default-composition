@@ -1,3 +1,4 @@
+import * as aws from "@pulumi/aws";
 import { defineProvider } from "@sdlcworks/components";
 import type { ProviderCapabilityMap } from "@sdlcworks/providers";
 import { z } from "zod";
@@ -30,7 +31,7 @@ const capabilities = {
   "registry-publish": { description: "Publishes artifacts to registries in the selected AWS account and region.", validate: ({ world }: { world: AwsWorld }) => validate(world) },
 } satisfies ProviderCapabilityMap<AwsWorld>;
 
-export default defineProvider<"aws", typeof schema, AwsWorld, typeof capabilities>({
+export default defineProvider<"aws", typeof schema, AwsWorld, typeof capabilities, aws.Provider>({
   label: "aws",
   credentialRequirement: {
     schema,
@@ -48,5 +49,11 @@ export default defineProvider<"aws", typeof schema, AwsWorld, typeof capabilitie
     }
     return { outcome: "initialized", world: parsed.data };
   },
+  constructActor: (world, { name }) => new aws.Provider(name, {
+    accessKey: world.AWS_ACCESS_KEY_ID,
+    secretKey: world.AWS_SECRET_ACCESS_KEY,
+    token: world.AWS_SESSION_TOKEN,
+    region: world.AWS_REGION,
+  }),
   capabilities,
 });

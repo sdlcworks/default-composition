@@ -1,5 +1,4 @@
 import awsDeclaration from "../providers/aws";
-import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 import { z } from "zod";
 import {
@@ -71,8 +70,7 @@ component.implement(awsDeclaration, {
   stateSchema: z.object({}),
   initialState: {},
 
-  pulumi: async ({ $, inputs, provider: world }) => {
-    const provider = await awsProviderFromWorld($`aws-provider`, world);
+  pulumi: async ({ $, inputs, actor }) => {
     const {
       vpcId,
       subnetIds,
@@ -83,7 +81,7 @@ component.implement(awsDeclaration, {
       crossZone,
     } = inputs as Config;
 
-    const awsOpts: pulumi.CustomResourceOptions = { provider };
+    const awsOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     let targetType: "ip" | "instance" | undefined;
 

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { captured, loadServerlessFn, namingTag, resetCaptured } from "./load-serverless-fn";
 
+const ACTOR = { actor: "gcloud" };
 const image = { artifact: { type: "oci_spec_image", uri: "registry.example/api:1" } };
 
 async function allocate(deploymentConfig: Record<string, unknown>, envStore: Record<string, Record<string, string>> = {}) {
@@ -13,6 +14,7 @@ async function allocate(deploymentConfig: Record<string, unknown>, envStore: Rec
     $: namingTag,
     buildArtifact: image,
     envStore,
+    actor: ACTOR,
   }) as any);
   return state;
 }

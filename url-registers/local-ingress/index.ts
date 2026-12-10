@@ -5,6 +5,7 @@ import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
 import {
   URLRegister,
+  type ProviderActor,
   type ProviderWorld,
   type URLRegisterFnsDef,
 } from "@sdlcworks/components";
@@ -40,6 +41,7 @@ const machineLocalRealization: URLRegisterFnsDef<
   typeof LocalPublicHttpCI,
   typeof ConfigSchema.shape,
   ProviderWorld<typeof localMacosDeclaration>,
+  ProviderActor<typeof localMacosDeclaration>,
   typeof StateSchema.shape
 > = {
   provision: async ({ config, state, components, $ }) => {

@@ -1,3 +1,4 @@
+import * as cloudflare from "@pulumi/cloudflare";
 import { defineProvider } from "@sdlcworks/components";
 import type { ProviderAcquisitionClientMaterial, ProviderCapabilityMap } from "@sdlcworks/providers";
 import { z } from "zod";
@@ -110,7 +111,7 @@ const capabilities = {
   "d1-database": { description: "Creates and manages Cloudflare D1 databases.", validate: ({ world }: { world: CloudflareWorld }) => world.CLOUDFLARE_ACCOUNT_ID ? validate(world) : Promise.resolve({ outcome: "refused" as const, reason: "account-id-not-provided" }) },
 } satisfies ProviderCapabilityMap<CloudflareWorld>;
 
-export default defineProvider<"cloudflare", typeof schema, CloudflareWorld, typeof capabilities>({
+export default defineProvider<"cloudflare", typeof schema, CloudflareWorld, typeof capabilities, cloudflare.Provider>({
   label: "cloudflare",
   credentialRequirement: {
     schema,
@@ -149,6 +150,7 @@ export default defineProvider<"cloudflare", typeof schema, CloudflareWorld, type
         : {}),
     };
   },
+  constructActor: (world, { name }) => new cloudflare.Provider(name, { apiToken: world.CLOUDFLARE_API_TOKEN }),
   capabilities,
   acquisition: {
     method: "authorization-code",

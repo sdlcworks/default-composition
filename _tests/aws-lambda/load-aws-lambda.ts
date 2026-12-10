@@ -143,6 +143,8 @@ export const namingTag = ((
   ...values: unknown[]
 ): string => String.raw({ raw: strings }, ...values)) as any;
 
+const ACTOR = { actor: "aws" };
+
 export function pulumiCtx(inputs: unknown, state: Record<string, any>) {
   return {
     $: namingTag,
@@ -151,10 +153,11 @@ export function pulumiCtx(inputs: unknown, state: Record<string, any>) {
     state,
     buildArtifacts: {},
     envStore: {},
-    getCredentials: () => ({
+    provider: {
       AWS_ACCESS_KEY_ID: "key",
       AWS_SECRET_ACCESS_KEY: "secret",
       AWS_REGION: "eu-west-1",
-    }),
+    },
+    actor: ACTOR,
   } as any;
 }

@@ -1,5 +1,4 @@
 import awsDeclaration, { type AwsWorld } from "../providers/aws";
-import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -605,13 +604,10 @@ component.implement(awsDeclaration, {
     deployedArtifacts: {},
   },
 
-  pulumi: async ({ $, inputs, state, provider: world }) => {
-    const provider = await awsProviderFromWorld($`aws-provider`, world);
+  pulumi: async ({ $, inputs, state, provider: world, actor }) => {
     const config = inputs as Config;
     const creds = world;
-    const awsOpts: pulumi.CustomResourceOptions = provider
-      ? { provider }
-      : {};
+    const awsOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     const caller = aws.getCallerIdentityOutput({}, awsOpts);
     const region = aws.getRegionOutput({}, awsOpts).name;

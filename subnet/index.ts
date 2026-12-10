@@ -1,5 +1,4 @@
 import gcloudDeclaration from "../providers/gcloud";
-import { gcloudProviderFromWorld } from "../_internal/gcloud-provider";
 
 import { z } from "zod";
 
@@ -112,12 +111,9 @@ const component = new InfraComponent({
 
 component.implement(gcloudDeclaration, {
   pulumi: async (ctx) => {
-    const { $, provider: world } = ctx;
+    const { $, actor } = ctx;
     const config = ctx.inputs as unknown as z.infer<typeof ConfigSchema>;
-    const gcpProvider = await gcloudProviderFromWorld($`gcloud-provider`, world);
-    const gcpOpts: import("@pulumi/pulumi").CustomResourceOptions = gcpProvider
-      ? { provider: gcpProvider }
-      : {};
+    const gcpOpts: import("@pulumi/pulumi").CustomResourceOptions = { provider: actor };
     const { purpose, privateIpGoogleAccess, enableFlowLogs, flowLogConfig } = config;
 
     // Proxy-type subnets (REGIONAL_MANAGED_PROXY, GLOBAL_MANAGED_PROXY) don't support privateIpGoogleAccess

@@ -1,5 +1,4 @@
 import awsDeclaration from "../providers/aws";
-import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 import { createHash, randomBytes } from "node:crypto";
 
@@ -517,10 +516,9 @@ component.implement(awsDeclaration, {
     allocations: {},
   },
 
-  pulumi: async ({ $, inputs, state, provider: world }) => {
-    const provider = await awsProviderFromWorld($`aws-provider`, world);
+  pulumi: async ({ $, inputs, state, actor }) => {
     const config = inputs as Config;
-    const awsOpts: pulumi.CustomResourceOptions = { provider };
+    const awsOpts: pulumi.CustomResourceOptions = { provider: actor };
     const engineFingerprints = (state.engineFingerprints ?? {}) as Record<string, string>;
     const storedInstances = (state.instances ?? {}) as Record<string, InstanceState>;
 

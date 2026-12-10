@@ -319,6 +319,7 @@ describe("github organization integration", () => {
       },
       state,
       provider: providerWorld,
+      memberAllocations: {},
     } as never);
 
     expect(captured.githubProviders).toHaveLength(1);

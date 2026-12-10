@@ -1,7 +1,5 @@
 import gcloudDeclaration from "../providers/gcloud";
 import awsDeclaration, { type AwsWorld } from "../providers/aws";
-import { gcloudProviderFromWorld } from "../_internal/gcloud-provider";
-import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 import { z } from "zod";
 
@@ -912,10 +910,9 @@ component.implement(gcloudDeclaration, {
   },
 
   pulumi: async (ctx) => {
-    const { $, state, provider: world } = ctx;
+    const { $, state, provider: world, actor } = ctx;
     const config = ctx.inputs as unknown as z.infer<typeof ConfigSchema>;
-    const gcpProvider = await gcloudProviderFromWorld($`gcloud-provider`, world);
-    const gcpOpts: pulumi.CustomResourceOptions = { provider: gcpProvider };
+    const gcpOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     const {
       nodes,
@@ -3012,8 +3009,7 @@ component.implement(awsDeclaration, ({
   },
 
   pulumi: async (ctx: any) => {
-    const { $, inputs, state, provider: world } = ctx;
-    const awsProvider = await awsProviderFromWorld($`aws-provider`, world);
+    const { $, inputs, state, provider: world, actor } = ctx;
     if (!inputs.aws) {
       throw new Error("k3s (aws): config.aws is required");
     }
@@ -3105,9 +3101,7 @@ component.implement(awsDeclaration, ({
     }
 
     const credentials = world;
-    const awsOpts: pulumi.CustomResourceOptions = awsProvider
-      ? { provider: awsProvider }
-      : {};
+    const awsOpts: pulumi.CustomResourceOptions = { provider: actor };
     const privateSubnetInfo = config.privateSubnetIds.map((id) =>
       aws.ec2.getSubnetOutput({ id }, awsOpts),
     );
