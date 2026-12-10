@@ -7,6 +7,10 @@
   },
   "include": [
     "../../providers/github/index.ts",
+    "../../providers/slack/index.ts",
+    "../../providers/gitlab/index.ts",
+    "../../providers/cloudflare/index.ts",
+    "../../providers/azure/index.ts",
     "../../organization-integrations/github-organization/index.ts",
     "./*.test.ts"
   ]

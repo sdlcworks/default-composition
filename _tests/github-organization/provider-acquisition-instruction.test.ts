@@ -1,6 +1,12 @@
 // sdlc:claim rel:env:deployment=credential-acquisition-instruction=providers/github
-import { afterEach, expect, test } from "bun:test";
-import declaration from "../../providers/github";
+import { afterEach, beforeAll, expect, test } from "bun:test";
+import { loadGithubProvider } from "./load-github-organization";
+
+let declaration: Awaited<ReturnType<typeof loadGithubProvider>>["default"];
+
+beforeAll(async () => {
+  declaration = (await loadGithubProvider()).default;
+});
 
 const originalFetch = globalThis.fetch;
 
