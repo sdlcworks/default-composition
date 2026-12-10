@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { resolveOutput } from "../pulumi-cloud-mocks";
 import { loadServerlessFn } from "./load-serverless-fn";
 
+const ACTOR = { actor: "cloudflare" };
+
 type HandlerEntry = {
   interface: { name?: string };
   handler: (ctx: any) => Promise<any>;
@@ -9,7 +11,7 @@ type HandlerEntry = {
 
 async function publicHandler(state: Record<string, unknown>, selfComponentName: string) {
   const cloudflare = (await loadServerlessFn()).default.providers.cloudflare;
-  const entries: HandlerEntry[] = cloudflare.connect({ state, selfComponentName });
+  const entries: HandlerEntry[] = cloudflare.connect({ state, selfComponentName, actor: ACTOR });
   return entries.find((entry) => entry.interface?.name === "public")?.handler;
 }
 
