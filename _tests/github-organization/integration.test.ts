@@ -72,6 +72,7 @@ describe("github organization integration", () => {
       },
       state,
       provider: { GH_TOKEN: "secret-token" },
+      memberAllocations: {},
     }));
     expect(resources.map(({ type }) => type)).toEqual([
       "pulumi:providers:github",
