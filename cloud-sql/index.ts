@@ -1,5 +1,4 @@
 import gcloudDeclaration from "../providers/gcloud";
-import { gcloudProviderFromWorld } from "../_internal/gcloud-provider";
 
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -325,8 +324,7 @@ component.implement(gcloudDeclaration, {
   }),
   initialState: { sqlInstances: {}, allocations: {} },
 
-  pulumi: async ({ $, inputs, state, provider: world }) => {
-    const provider = await gcloudProviderFromWorld($`gcloud-provider`, world);
+  pulumi: async ({ $, inputs, state, actor }) => {
     const { region, labels, instances } = ConfigSchema.parse(inputs);
     const recorded = ((state as any).sqlInstances ?? {}) as Record<string, SqlInstanceState>;
     const next: Record<string, unknown> = {};
@@ -346,12 +344,12 @@ component.implement(gcloudDeclaration, {
           const address = new gcp.compute.GlobalAddress(
             $`sql-peering-range-${index}`,
             { purpose: "VPC_PEERING", addressType: "INTERNAL", prefixLength: spec.network.peeringPrefixLength, network },
-            { provider },
+            { provider: actor },
           );
           const connection = new gcp.servicenetworking.Connection(
             $`sql-peering-${index}`,
             { network, service: SERVICE_NETWORKING, reservedPeeringRanges: [address.name] },
-            { provider },
+            { provider: actor },
           );
           peering = { range: address.name, connection };
           peerings.set(network, peering);
@@ -369,7 +367,7 @@ component.implement(gcloudDeclaration, {
           deletionProtection: spec.deletionProtection,
           settings: instanceSettings(spec, labels, {}, peering?.range),
         },
-        { provider, ...dependsOn, ignoreChanges: spec.storage.autoResize ? ["settings.diskSize"] : [] },
+        { provider: actor, ...dependsOn, ignoreChanges: spec.storage.autoResize ? ["settings.diskSize"] : [] },
       );
 
       const replicas: Record<string, unknown> = {};
@@ -390,7 +388,7 @@ component.implement(gcloudDeclaration, {
               peering?.range,
             ),
           },
-          { provider, ...dependsOn, ignoreChanges: spec.storage.autoResize ? ["settings.diskSize"] : [] },
+          { provider: actor, ...dependsOn, ignoreChanges: spec.storage.autoResize ? ["settings.diskSize"] : [] },
         );
         replicas[replicaKey] = {
           instanceName: instance.name,
@@ -416,8 +414,7 @@ component.implement(gcloudDeclaration, {
     return { connectionNames } as any;
   },
 
-  allocateWithPulumiCtx: async ({ name, deploymentConfig, state, $, provider: world }) => {
-    const provider = await gcloudProviderFromWorld($`gcloud-provider-${name}`, world);
+  allocateWithPulumiCtx: async ({ name, deploymentConfig, state, $, actor }) => {
     const request = DatabaseAllocationSchema.parse(deploymentConfig);
     const sqlInstances = ((state as any).sqlInstances ?? {}) as Record<string, SqlInstanceState>;
     const instance = sqlInstances[request.instance];
@@ -443,7 +440,7 @@ component.implement(gcloudDeclaration, {
     new gcp.sql.Database(
       $`db-${name}`,
       { instance: instance.instanceName, name: dbName, deletionPolicy: "ABANDON" },
-      { provider },
+      { provider: actor },
     );
     new gcp.sql.User(
       $`user-${name}`,
@@ -454,7 +451,7 @@ component.implement(gcloudDeclaration, {
         host: instance.engine === "mysql" ? "%" : undefined,
         deletionPolicy: instance.engine === "postgres" ? "ABANDON" : undefined,
       },
-      { provider, additionalSecretOutputs: ["password"] },
+      { provider: actor, additionalSecretOutputs: ["password"] },
     );
 
     allocations[name] = { instanceKey: request.instance, dbName, dbUser, password: pulumi.secret(password) as unknown as string };

@@ -1,5 +1,4 @@
 import gcloudDeclaration from "../providers/gcloud";
-import { gcloudProviderFromWorld } from "../_internal/gcloud-provider";
 
 import { z } from "zod";
 
@@ -119,9 +118,8 @@ component.implement(gcloudDeclaration, {
   initialState: { allocations: {} },
 
   pulumi: async (ctx) => {
-    const { $, state, buildArtifacts, provider: world } = ctx;
+    const { $, state, buildArtifacts, provider: world, actor } = ctx;
     const config = ctx.inputs as unknown as z.infer<typeof ConfigSchema>;
-    const gcpProvider = await gcloudProviderFromWorld($`gcloud-provider`, world);
     const {
       region,
       taskCount,
@@ -134,9 +132,7 @@ component.implement(gcloudDeclaration, {
       resources,
     } = config;
 
-    const gcpOpts: pulumi.CustomResourceOptions = gcpProvider
-      ? { provider: gcpProvider }
-      : {};
+    const gcpOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     // Get container image from buildArtifacts (first component being deployed)
     const componentEntries = Object.entries(buildArtifacts);

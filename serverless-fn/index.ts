@@ -32,7 +32,6 @@ import {
   PostgresCI,
 } from "../_internal/interfaces";
 
-import { gcloudProviderFromWorld } from "../_internal/gcloud-provider";
 import gcloudDeclaration from "../providers/gcloud";
 import cloudflareDeclaration from "../providers/cloudflare";
 import {
@@ -1053,9 +1052,8 @@ component.implement(gcloudDeclaration, {
   initialState: { allocations: {} },
 
   pulumi: async (ctx) => {
-    const { $, state, buildArtifacts, envStore, provider: world } = ctx;
+    const { $, state, buildArtifacts, envStore, provider: world, actor } = ctx;
     const config = ctx.inputs as unknown as z.infer<typeof ConfigSchema>;
-    const gcpProvider = await gcloudProviderFromWorld($`gcloud-provider`, world);
     const {
       region = "us-central1",
       ingress = "INGRESS_TRAFFIC_ALL",
@@ -1095,9 +1093,7 @@ component.implement(gcloudDeclaration, {
     }
 
 
-    const gcpOpts: pulumi.CustomResourceOptions = gcpProvider
-      ? { provider: gcpProvider }
-      : {};
+    const gcpOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     const componentEntries = Object.entries(buildArtifacts);
     const containerImage =

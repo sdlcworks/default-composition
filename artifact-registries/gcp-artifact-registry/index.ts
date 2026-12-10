@@ -1,5 +1,4 @@
 import gcloudDeclaration from "../../providers/gcloud";
-import { gcloudProviderFromWorld } from "../../_internal/gcloud-provider";
 
 import { z } from "zod";
 import { execSync } from "node:child_process";
@@ -25,10 +24,9 @@ const registry = new ArtifactRegistry({
 
 registry.implement(gcloudDeclaration, {
   provision: async (ctx) => {
-    const { state, $, provider: world } = ctx;
+    const { state, $, actor } = ctx;
     const config = ctx.config as unknown as z.infer<typeof ConfigSchema>;
-    const gcpProvider = await gcloudProviderFromWorld($`gcloud-provider`, world);
-    const gcpOpts = { provider: gcpProvider };
+    const gcpOpts = { provider: actor };
     new gcp.artifactregistry.Repository($`repo`, {
       location: config.location,
       repositoryId: config.repositoryId,

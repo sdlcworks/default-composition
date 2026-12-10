@@ -1,6 +1,5 @@
 import gcloudDeclaration from "../providers/gcloud";
 import awsDeclaration, { type AwsWorld } from "../providers/aws";
-import { gcloudProviderFromWorld } from "../_internal/gcloud-provider";
 import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 import { z } from "zod";
@@ -912,10 +911,9 @@ component.implement(gcloudDeclaration, {
   },
 
   pulumi: async (ctx) => {
-    const { $, state, provider: world } = ctx;
+    const { $, state, provider: world, actor } = ctx;
     const config = ctx.inputs as unknown as z.infer<typeof ConfigSchema>;
-    const gcpProvider = await gcloudProviderFromWorld($`gcloud-provider`, world);
-    const gcpOpts: pulumi.CustomResourceOptions = { provider: gcpProvider };
+    const gcpOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     const {
       nodes,

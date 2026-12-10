@@ -2,7 +2,6 @@ import hetznerDeclaration from "../providers/hetzner";
 import gcloudDeclaration from "../providers/gcloud";
 import awsDeclaration from "../providers/aws";
 import { hetznerProviderFromWorld } from "../_internal/hetzner-provider";
-import { gcloudProviderFromWorld } from "../_internal/gcloud-provider";
 import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 /**
@@ -900,9 +899,8 @@ component.implement(gcloudDeclaration, {
   initialState: {},
 
   pulumi: async (ctx) => {
-    const { $, state, provider: world } = ctx;
+    const { $, state, actor } = ctx;
     const config = ctx.inputs as unknown as z.infer<typeof ConfigSchema>;
-    const provider = await gcloudProviderFromWorld($`gcloud-provider`, world);
     // Common fields
     const machineType = config.machineSize;
     const zone = config.region;
@@ -935,7 +933,7 @@ component.implement(gcloudDeclaration, {
     const allowStoppingForUpdate = config.allowStoppingForUpdate;
     const desiredStatus = config.desiredStatus;
 
-    const gcpOpts: pulumi.CustomResourceOptions = { provider };
+    const gcpOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     // ---- Metadata key collision check ----
 

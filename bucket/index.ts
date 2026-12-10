@@ -11,7 +11,6 @@ import * as cloudflare from "@pulumi/cloudflare";
 import * as aws from "@pulumi/aws";
 import * as pulumi from "@pulumi/pulumi";
 
-import { gcloudProviderFromWorld } from "../_internal/gcloud-provider";
 import { awsProviderFromWorld } from "../_internal/aws-provider";
 import gcloudDeclaration from "../providers/gcloud";
 import cloudflareDeclaration from "../providers/cloudflare";
@@ -165,13 +164,12 @@ component.implement(gcloudDeclaration, {
   initialState: { allocations: {} },
 
   pulumi: async (ctx) => {
-    const { $, state, provider: world } = ctx;
+    const { $, state, actor } = ctx;
     const config = ctx.inputs as unknown as z.infer<typeof ConfigSchema>;
     const location = config.location ?? "us-central1";
     const storageClass = config.storageClass ?? "STANDARD";
-    const gcpProvider = await gcloudProviderFromWorld($`gcloud-provider`, world);
 
-    const gcpOpts: pulumi.CustomResourceOptions = { provider: gcpProvider };
+    const gcpOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     // Generate bucket name and store in state for connection handlers
     const bucketName = $`bucket`;
