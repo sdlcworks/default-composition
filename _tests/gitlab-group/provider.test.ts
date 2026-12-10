@@ -43,10 +43,15 @@ describe("gitlab provider declaration", () => {
     expect([...declaration.declaredCapabilities].sort()).toEqual([...capabilities].sort());
     expect(Object.keys(declaration.credentialElements).sort()).toEqual([
       "GITLAB_BASE_URL",
+      "GITLAB_OAUTH_REFRESH_TOKEN",
       "GITLAB_TOKEN",
     ]);
     expect(declaration.credentialElements.GITLAB_TOKEN).toMatchObject({
-      required: true,
+      required: false,
+      confidential: true,
+    });
+    expect(declaration.credentialElements.GITLAB_OAUTH_REFRESH_TOKEN).toMatchObject({
+      required: false,
       confidential: true,
     });
     expect(declaration.credentialElements.GITLAB_BASE_URL).toMatchObject({
