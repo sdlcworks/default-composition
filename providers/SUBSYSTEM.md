@@ -21,7 +21,12 @@ definition: >
   the grant scopes it requires including every write it performs, and the
   authored authorization-address construction and code redemption, whose
   redeemed material conforms to the declaration's own credential
-  requirement so the same initialization judges it. It exists because
+  requirement so the same initialization judges it. Acquired material is
+  durable in that it outlives the acquiring act and sustains the
+  relationship — either unchanged until replaced, or as a succession
+  chain: renewal-shaped material the initialization revises as it acts,
+  handed back and re-custodied uncomprehendingly at the same grain, no
+  single handle of which endures. It exists because
   everything true of a world rather than of an entity realized in it has
   exactly one owner; without it a world label is a bare string agreed by
   convention, material is judged nowhere or everywhere, every realization
