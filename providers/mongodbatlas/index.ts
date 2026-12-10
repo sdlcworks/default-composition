@@ -1,3 +1,4 @@
+import * as mongodbatlas from "@pulumi/mongodbatlas";
 import { defineProvider } from "@sdlcworks/components";
 import type { ProviderCapabilityMap } from "@sdlcworks/providers";
 import { z } from "zod";
@@ -24,7 +25,7 @@ const capabilities = {
   },
 } satisfies ProviderCapabilityMap<MongodbatlasWorld>;
 
-export default defineProvider<"mongodbatlas", typeof schema, MongodbatlasWorld, typeof capabilities>({
+export default defineProvider<"mongodbatlas", typeof schema, MongodbatlasWorld, typeof capabilities, mongodbatlas.Provider>({
   label: "mongodbatlas",
   credentialRequirement: {
     schema,
@@ -41,5 +42,9 @@ export default defineProvider<"mongodbatlas", typeof schema, MongodbatlasWorld, 
     }
     return { outcome: "initialized", world: parsed.data };
   },
+  constructActor: (world, { name }) => new mongodbatlas.Provider(name, {
+    publicKey: world.MONGODB_ATLAS_PUBLIC_KEY,
+    privateKey: world.MONGODB_ATLAS_PRIVATE_KEY,
+  }),
   capabilities,
 });

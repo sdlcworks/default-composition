@@ -1,3 +1,4 @@
+import * as gcp from "@pulumi/gcp";
 import { defineProvider } from "@sdlcworks/components";
 import type { ProviderCapabilityMap } from "@sdlcworks/providers";
 import { z } from "zod";
@@ -25,7 +26,7 @@ const capabilities = {
   "registry-publish": { description: "Publishes artifacts to registries in the selected Google Cloud project.", validate: ({ world }: { world: GcloudWorld }) => validate(world) },
 } satisfies ProviderCapabilityMap<GcloudWorld>;
 
-export default defineProvider<"gcloud", typeof schema, GcloudWorld, typeof capabilities>({
+export default defineProvider<"gcloud", typeof schema, GcloudWorld, typeof capabilities, gcp.Provider>({
   label: "gcloud",
   credentialRequirement: {
     schema,
@@ -42,5 +43,10 @@ export default defineProvider<"gcloud", typeof schema, GcloudWorld, typeof capab
     }
     return { outcome: "initialized", world: parsed.data };
   },
+  constructActor: (world, { name }) => new gcp.Provider(name, {
+    project: world.GCP_PROJECT_ID,
+    credentials: world.GCP_SERVICE_ACCOUNT_KEY,
+    region: world.GCP_REGION,
+  }),
   capabilities,
 });

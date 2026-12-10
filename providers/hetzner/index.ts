@@ -1,3 +1,4 @@
+import * as hcloud from "@pulumi/hcloud";
 import { defineProvider } from "@sdlcworks/components";
 import type { ProviderCapabilityMap } from "@sdlcworks/providers";
 import { z } from "zod";
@@ -10,7 +11,7 @@ const capabilities = { infrastructure: { description: "Creates and manages infra
     return response.ok ? { outcome: "satisfied" } : { outcome: "refused", reason: `hetzner-token-verify-${response.status}` };
   } } } satisfies ProviderCapabilityMap<HetznerWorld>;
 
-export default defineProvider<"hetzner", typeof schema, HetznerWorld, typeof capabilities>({
+export default defineProvider<"hetzner", typeof schema, HetznerWorld, typeof capabilities, hcloud.Provider>({
   label: "hetzner",
   credentialRequirement: { schema, elements: { HCLOUD_TOKEN: { description: "Hetzner Cloud API token.", required: true, confidential: true } } },
   initialize: async (material) => {
@@ -20,5 +21,6 @@ export default defineProvider<"hetzner", typeof schema, HetznerWorld, typeof cap
     }
     return { outcome: "initialized", world: parsed.data };
   },
+  constructActor: (world, { name }) => new hcloud.Provider(name, { token: world.HCLOUD_TOKEN }),
   capabilities,
 });
