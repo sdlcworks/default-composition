@@ -22,6 +22,7 @@ import {
 } from "../aws-common";
 import type { AwsEc2Dependencies } from "./index";
 import type { AwsEc2AllocationState, AwsEc2Configuration, AwsEc2Credentials, AwsEc2RunState } from "./schemas";
+import { taskProgramDelivery } from "../task-program";
 
 type Context = TaskRealizationContext<AwsEc2Configuration, AwsEc2Credentials, AwsEc2AllocationState, AwsEc2RunState>;
 type Account = TaskEnactmentAccount<AwsEc2AllocationState, AwsEc2RunState>;
@@ -78,6 +79,7 @@ export async function readScopedInstance(
   if (instances.length === 0) return { kind: "missing", native: nativeJSON(output) };
   const instance = instances[0];
   const tags = Object.fromEntries((instance.Tags ?? []).map((tag: any) => [tag.Key, tag.Value]));
+  const program = taskProgramDelivery(context.definition);
   const mappings = instance.BlockDeviceMappings ?? [];
   const attachedMatches = runState.attachedVolumeId === null || mappings.some((mapping: any) => mapping.Ebs?.VolumeId === runState.attachedVolumeId);
   const exact =
@@ -93,8 +95,8 @@ export async function readScopedInstance(
     attachedMatches &&
     tags[protectedTags.run] === sha256(context.runId) &&
     tags[protectedTags.configuration] === runState.configurationDigest &&
-    tags[protectedTags.archive] === context.definition.content.archiveSha256 &&
-    tags[protectedTags.tree] === context.definition.content.treeSha256 &&
+    tags[protectedTags.archive] === program.archiveSha256 &&
+    tags[protectedTags.tree] === program.treeSha256 &&
     tags[protectedTags.token] === runState.clientToken;
   return exact ? { kind: "found", output, instance } : { kind: "conflict", native: nativeJSON(output) };
 }

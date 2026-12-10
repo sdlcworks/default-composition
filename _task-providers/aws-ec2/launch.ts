@@ -22,6 +22,7 @@ import {
 import { awsCloudInitProgram, awsGuestCarriageProgram } from "./guest";
 import type { AwsEc2Dependencies } from "./index";
 import type { AwsEc2AllocationState, AwsEc2Configuration, AwsEc2Credentials, AwsEc2RunState } from "./schemas";
+import { taskProgramDelivery } from "../task-program";
 
 type Context = TaskRealizationContext<AwsEc2Configuration, AwsEc2Credentials, AwsEc2AllocationState, AwsEc2RunState>;
 const protectedTagKeys = ["sdlc:run-digest", "sdlc:configuration-digest", "sdlc:archive-sha256", "sdlc:tree-sha256", "sdlc:client-token"];
@@ -41,14 +42,15 @@ export function buildRunInstancesInput(context: Context, carriagePrefix: string)
   const configuration = context.configuration;
   const allocation = context.allocationState!;
   const clientToken = sha256(`sdlc-task-ec2-v1\0${context.runId}`);
-  const tags = [sha256(context.runId), allocation.configurationDigest, context.definition.content.archiveSha256, context.definition.content.treeSha256, clientToken].map((Value, index) => ({ Key: protectedTagKeys[index], Value }));
+  const program = taskProgramDelivery(context.definition);
+  const tags = [sha256(context.runId), allocation.configurationDigest, program.archiveSha256, program.treeSha256, clientToken].map((Value, index) => ({ Key: protectedTagKeys[index], Value }));
   const blockDeviceMappings: NonNullable<RunInstancesCommandInput["BlockDeviceMappings"]> = [{
     DeviceName: allocation.image.rootDeviceName,
     Ebs: { ...ebsShape(configuration.rootVolume), DeleteOnTermination: true },
   }];
   if (configuration.attachedVolume.mode === "create-per-run")
     blockDeviceMappings.push({ DeviceName: configuration.attachedVolume.deviceName, Ebs: { ...ebsShape(configuration.attachedVolume), ...(configuration.attachedVolume.snapshotId === null ? {} : { SnapshotId: configuration.attachedVolume.snapshotId }), DeleteOnTermination: configuration.attachedVolume.deleteOnRetire } });
-  const userData = awsCloudInitProgram(configuration, carriagePrefix).replace("__ARCHIVE_SHA256__", context.definition.content.archiveSha256);
+  const userData = awsCloudInitProgram(configuration, carriagePrefix).replace("__ARCHIVE_SHA256__", program.archiveSha256);
   return {
     ImageId: configuration.machine.imageId,
     InstanceType: configuration.machine.instanceType as any,
@@ -148,7 +150,7 @@ export function createLaunch(dependencies: AwsEc2Dependencies) {
       instance = described.Reservations?.[0]?.Instances?.[0];
       if (attachedVolumeId && !instance?.BlockDeviceMappings?.some((mapping: any) => mapping.Ebs?.VolumeId === attachedVolumeId))
         return { ...base, outcome: taskProviderRefusal("ec2-attached-volume-association-conflict", awsNativeJSON(described)) };
-      const association = { runDigest: sha256(context.runId), configurationDigest: context.allocationState.configurationDigest, archiveSha256: context.definition.content.archiveSha256, treeSha256: context.definition.content.treeSha256, runnerSha256: runner.sha256 };
+      const association = { runDigest: sha256(context.runId), configurationDigest: context.allocationState.configurationDigest, archiveSha256: carriage.archiveSha256, treeSha256: carriage.treeSha256, runnerSha256: runner.sha256 };
       await putAwsObjectImmutable(dependencies.s3, { bucket: carriage.bucket, runPrefix: carriage.runPrefix, maximumObjectBytes: context.configuration.statusCarriage.maximumObjectBytes }, "launch-ready.json", new TextEncoder().encode(canonical({ instanceId, rootVolumeId, attachedVolumeId })), association);
       const state = String(instance?.State?.Name ?? "pending") as AwsEc2RunState["lastProviderState"];
       const runState: AwsEc2RunState = { version: 1, configurationDigest: context.allocationState.configurationDigest, clientToken: input.ClientToken!, instanceId, rootVolumeId, attachedVolumeId, attachedVolumeOwnership: ownership, carriage, launchAssociationDigest: sha256(canonical({ instanceId, rootVolumeId, attachedVolumeId, clientToken: input.ClientToken })), lastProviderState: state, pauseWitnessedAt: null, commandSequence: 0 };
