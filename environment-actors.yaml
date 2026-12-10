@@ -3,3 +3,4 @@ actors:
   - workspace-filesystem
   - process-substrate
   - task-environment
+  - code-host

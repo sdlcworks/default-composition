@@ -1,3 +1,4 @@
+// sdlc:claim node:providers/github
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { loadGithubProvider } from "./load-github-organization";
 
@@ -52,6 +53,16 @@ describe("github provider declaration", () => {
     expect(declaration.credentialElements.GITHUB_BASE_URL).toMatchObject({
       required: false,
       confidential: false,
+    });
+    expect(declaration.acquisition).toMatchObject({
+      method: "authorization-code",
+      clientShape: "confidential",
+      scopes: {
+        "organization-membership-invitations": ["admin:org"],
+        "organization-settings": ["admin:org"],
+        "release-publish": ["repo"],
+        "repository-collaborator-administration": ["repo"],
+      },
     });
   });
 

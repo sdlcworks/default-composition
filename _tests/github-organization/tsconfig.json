@@ -8,7 +8,6 @@
   "include": [
     "../../providers/github/index.ts",
     "../../organization-integrations/github-organization/index.ts",
-    "./provider.test.ts",
-    "./integration.test.ts"
+    "./*.test.ts"
   ]
 }
