@@ -1,7 +1,6 @@
 import hetznerDeclaration from "../providers/hetzner";
 import gcloudDeclaration from "../providers/gcloud";
 import awsDeclaration from "../providers/aws";
-import { hetznerProviderFromWorld } from "../_internal/hetzner-provider";
 
 /**
  * vm -- Unified multi-provider VM infrastructure component.
@@ -701,9 +700,8 @@ component.implement(hetznerDeclaration, {
   initialState: {},
 
   pulumi: async (ctx) => {
-    const { $, state, provider: world } = ctx;
+    const { $, state, actor } = ctx;
     const config = ctx.inputs as unknown as z.infer<typeof ConfigSchema>;
-    const provider = await hetznerProviderFromWorld($`hetzner-provider`, world);
     // Common fields
     const serverType = config.machineSize;
     const location = config.region;
@@ -727,7 +725,7 @@ component.implement(hetznerDeclaration, {
     const keepDisk = config.keepDisk;
     const shutdownBeforeDeletion = config.shutdownBeforeDeletion;
 
-    const providerOpts: pulumi.CustomResourceOptions = { provider };
+    const providerOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     // ---- 1. SSH Keys ----
 

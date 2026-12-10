@@ -9,7 +9,6 @@ import { z } from "zod";
 
 import { MongoCI } from "../_internal/interfaces";
 import mongodbatlasDeclaration, { type MongodbatlasWorld } from "../providers/mongodbatlas";
-import { atlasProviderFromWorld } from "../_internal/atlas-provider";
 
 const CLOUD_BACKENDS = ["AWS", "GCP", "AZURE"] as const;
 const DATABASE_ROLES = ["read", "readWrite"] as const;
@@ -304,11 +303,11 @@ component.implement(mongodbatlasDeclaration, {
     inputs,
     state,
     provider: world,
+    actor,
   }) => {
     const config = inputs as Config;
     const creds = world;
-    const provider = await atlasProviderFromWorld($`atlas-provider`, world);
-    const atlasOpts: pulumi.CustomResourceOptions = { provider };
+    const atlasOpts: pulumi.CustomResourceOptions = { provider: actor };
     const requestedFingerprint = clusterFingerprint(config);
 
     assertReplacementFingerprint(
@@ -424,7 +423,7 @@ component.implement(mongodbatlasDeclaration, {
     deploymentConfig,
     state,
     $,
-    provider: world,
+    actor,
   }) => {
     const config = deploymentConfig as AppComponentConfig;
     const roles = config.roles ?? ["readWrite"];
@@ -457,8 +456,7 @@ component.implement(mongodbatlasDeclaration, {
     const existing = (state.allocations as Record<string, Allocation>)[name];
     const password = existing?.password ?? generatedPassword();
     const username = await stableName(name, DEFAULT_USER_NAME, MAX_USERNAME_LENGTH);
-    const provider = await atlasProviderFromWorld($`atlas-provider`, world);
-    const atlasOpts: pulumi.CustomResourceOptions = { provider };
+    const atlasOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     new mongodbatlas.DatabaseUser(
       $`user-${username}`,

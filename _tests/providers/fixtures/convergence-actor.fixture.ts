@@ -27,7 +27,9 @@ const initialized = async (label: string, material: Record<string, string>) => {
   return result.world;
 };
 
-const credentialed = [
+type Credentialed = { label: string; pkg: string; material: Record<string, string>; args: Record<string, unknown> };
+
+const credentialed: Credentialed[] = [
   {
     label: "aws",
     pkg: "aws",
