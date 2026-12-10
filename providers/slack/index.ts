@@ -9,13 +9,32 @@ const AUTH_TEST_METHOD = "auth.test";
 const SCIM_SERVICE_PROVIDER_CONFIG_PATH = "ServiceProviderConfig";
 const REQUIRED_CHANNEL_SCOPES = [
   "channels:manage",
-  "channels:write",
   "groups:write",
   "users:read.email",
 ] as const;
 const REQUIRED_USERGROUP_SCOPES = [
   "usergroups:read",
   "usergroups:write",
+  "users:read.email",
+] as const;
+
+const SLACK_AUTHORIZATION_URL = "https://slack.com/oauth/v2/authorize";
+const SLACK_TOKEN_URL = "https://slack.com/api/oauth.v2.access";
+const SLACK_SCOPE_SEPARATOR = ",";
+const CREDENTIAL_ACQUISITION_REFUSAL = "slack-credential-acquisition-refused";
+const UNACQUIRABLE_CAPABILITIES_REFUSAL = "slack-requested-capabilities-unacquirable";
+const CHANNEL_ACQUISITION_SCOPES = [
+  "channels:manage",
+  "channels:read",
+  "groups:read",
+  "groups:write",
+  "users:read",
+  "users:read.email",
+] as const;
+const USERGROUP_ACQUISITION_SCOPES = [
+  "usergroups:read",
+  "usergroups:write",
+  "users:read",
   "users:read.email",
 ] as const;
 
@@ -227,4 +246,63 @@ export default defineProvider<"slack", typeof credentialEnvelopeSchema, SlackWor
     };
   },
   capabilities,
+  acquisition: {
+    method: "authorization-code",
+    clientShape: "confidential",
+    scopes: {
+      "channel-placement": CHANNEL_ACQUISITION_SCOPES,
+      "mention-group-stewardship": USERGROUP_ACQUISITION_SCOPES,
+      "workspace-membership-provisioning": [],
+    },
+    constructAuthorizationAddress: (input) => {
+      if (input.scopes.length === 0) {
+        return { outcome: "refused", reason: UNACQUIRABLE_CAPABILITIES_REFUSAL };
+      }
+      const url = new URL(SLACK_AUTHORIZATION_URL);
+      url.searchParams.set("client_id", input.clientId);
+      url.searchParams.set("scope", input.scopes.join(SLACK_SCOPE_SEPARATOR));
+      url.searchParams.set("redirect_uri", input.redirectUri);
+      url.searchParams.set("state", input.state);
+      return { outcome: "constructed", authorizationAddress: url.toString() };
+    },
+    redeem: async (input) => {
+      if (input.client.shape !== "confidential") {
+        return { outcome: "refused", reason: CREDENTIAL_ACQUISITION_REFUSAL };
+      }
+      let body: unknown;
+      try {
+        const response = await fetch(SLACK_TOKEN_URL, {
+          method: "POST",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams({
+            code: input.code,
+            client_id: input.client.clientId,
+            client_secret: input.client.clientSecret,
+            redirect_uri: input.redirectUri,
+          }),
+        });
+        if (!response.ok) {
+          return { outcome: "refused", reason: CREDENTIAL_ACQUISITION_REFUSAL };
+        }
+        body = await response.json();
+      } catch {
+        return { outcome: "refused", reason: CREDENTIAL_ACQUISITION_REFUSAL };
+      }
+      if (
+        typeof body !== "object"
+        || body === null
+        || !("ok" in body)
+        || body.ok !== true
+        || !("access_token" in body)
+        || typeof body.access_token !== "string"
+        || body.access_token.trim().length === 0
+      ) {
+        return { outcome: "refused", reason: CREDENTIAL_ACQUISITION_REFUSAL };
+      }
+      return { outcome: "redeemed", material: { SLACK_BOT_TOKEN: body.access_token } };
+    },
+  },
 });

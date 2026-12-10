@@ -136,7 +136,7 @@ describe("slack provider declaration", () => {
     const missing = await loadProvider(async () => authResponse("users:read.email"));
     await expect(missing.validateCapability("channel-placement", { SLACK_BOT_TOKEN: "bot" })).resolves.toEqual({
       outcome: "refused",
-      reason: "slack-channel-placement-scopes-required:channels:manage,channels:write,groups:write",
+      reason: "slack-channel-placement-scopes-required:channels:manage,groups:write",
     });
     await expect(missing.validateCapability("mention-group-stewardship", { SLACK_BOT_TOKEN: "bot" })).resolves.toEqual({
       outcome: "refused",

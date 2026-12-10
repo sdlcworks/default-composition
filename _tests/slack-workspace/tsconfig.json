@@ -9,6 +9,8 @@
     "../../providers/slack/index.ts",
     "../../organization-integrations/slack-workspace/index.ts",
     "./provider.test.ts",
-    "./integration.test.ts"
+    "./integration.test.ts",
+    "./provider-acquisition-instruction.test.ts",
+    "./redeemed-credential-material.test.ts"
   ]
 }
