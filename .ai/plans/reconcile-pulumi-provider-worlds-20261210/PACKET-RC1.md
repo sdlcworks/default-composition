@@ -73,3 +73,18 @@ If B7's retirement breaks tsc (missing `@sdlcworks/providers` path mapping in th
 ### Step 6: Report
 
 Return COMPLETE with: merged commit SHA, files resolved per table, fixture labels added, verification evidence (CodeBuild build ids, test/tsc exit codes, counts vs baseline), and observations. BLOCK on anything the table or acceptance criteria do not resolve.
+
+## Ruling ratifications
+
+- **R3 RATIFIED** (2026-12-10, authoring designer, relayed via the PLAT-284 originating
+  thread): the narrowed sentence — "no realization converging resources through that medium
+  constructs the world's acting instrument in its own body" — states the intended
+  single-actor-origin invariant exactly, and better than the original, which universally
+  quantified over the estate and any world; the design exempts org-integration lifecycles
+  (clients derived in-body from world-context, no actor), and public-url's drift falsified
+  the original. Under the narrowed binding the sentence stays true even against public-url,
+  whose defect is the multi-relationship gap (PLAT-285), not an actor-origin exception.
+  The designer reviewed the other landed deltas (capability standing, durable-material /
+  succession passage, repositioned actor-absence sentence) with no objection. The landed
+  text is the authoritative instantiation; the originating worktree's bundle copy is
+  deliberately superseded on this sentence.
