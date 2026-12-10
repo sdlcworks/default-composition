@@ -8,7 +8,6 @@ import {
 } from "@sdlcworks/components";
 
 import * as cloudflare from "@pulumi/cloudflare";
-import { cloudflareProviderFromWorld } from "../_internal/cloudflare-provider";
 import * as pulumi from "@pulumi/pulumi";
 
 import { D1DatabaseCI } from "../_internal/interfaces";
@@ -70,13 +69,13 @@ component.implement(cloudflareDeclaration, {
     $,
     inputs,
     state,
-    provider: world,
+    actor,
   }) => {
     const { accountId, primaryLocationHint, jurisdiction, readReplication } =
       inputs;
 
     const cfOpts: pulumi.CustomResourceOptions = {
-      provider: await cloudflareProviderFromWorld($`cf-provider`, world),
+      provider: actor,
     };
 
     const databaseName = $`database`;

@@ -65,8 +65,8 @@ mock.module("@pulumi/cloudflare", () => ({
   R2ManagedDomain: class { domain="public.example.test"; constructor(name: string, args: Record<string,unknown>, opts?: Record<string,unknown>) { captured.r2Domains.push({name,args,opts}); } },
   getZoneOutput: () => ({ zoneId: "zone-1" }),
   DnsRecord: class {
-    constructor(name: string, args: Record<string, unknown>) {
-      captured.dnsRecords.push({ name, args });
+    constructor(name: string, args: Record<string, unknown>, opts?: Record<string, unknown>) {
+      captured.dnsRecords.push({ name, args, opts });
     }
   },
   WorkersScript: class {
@@ -84,8 +84,8 @@ mock.module("@pulumi/cloudflare", () => ({
   },
   WorkersRoute: class {},
   WorkersCustomDomain: class {
-    constructor(name: string, args: Record<string, unknown>) {
-      captured.workerCustomDomains.push({ name, args });
+    constructor(name: string, args: Record<string, unknown>, opts?: Record<string, unknown>) {
+      captured.workerCustomDomains.push({ name, args, opts });
     }
   },
 }));

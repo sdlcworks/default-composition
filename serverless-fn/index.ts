@@ -32,7 +32,6 @@ import {
   PostgresCI,
 } from "../_internal/interfaces";
 
-import { cloudflareProviderFromWorld } from "../_internal/cloudflare-provider";
 import { gcloudProviderFromWorld } from "../_internal/gcloud-provider";
 import gcloudDeclaration from "../providers/gcloud";
 import cloudflareDeclaration from "../providers/cloudflare";
@@ -1586,7 +1585,7 @@ component.implement(cloudflareDeclaration, {
     }
 
     const cfOpts: pulumi.CustomResourceOptions = {
-      provider: await cloudflareProviderFromWorld($`cf-provider`, world),
+      provider: ctx.actor,
     };
 
     const scriptName = $`worker`;

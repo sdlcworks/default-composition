@@ -11,7 +11,6 @@ import * as cloudflare from "@pulumi/cloudflare";
 import * as aws from "@pulumi/aws";
 import * as pulumi from "@pulumi/pulumi";
 
-import { cloudflareProviderFromWorld } from "../_internal/cloudflare-provider";
 import { gcloudProviderFromWorld } from "../_internal/gcloud-provider";
 import { awsProviderFromWorld } from "../_internal/aws-provider";
 import gcloudDeclaration from "../providers/gcloud";
@@ -384,6 +383,7 @@ component.implement(cloudflareDeclaration, {
     state,
     $,
     provider: world,
+    actor,
   }) => {
     const accountId = world.CLOUDFLARE_ACCOUNT_ID;
     if (!accountId) {
@@ -394,7 +394,7 @@ component.implement(cloudflareDeclaration, {
     const publicAccess: boolean = deploymentConfig.publicAccess === true;
 
     const cfOpts: pulumi.CustomResourceOptions = {
-      provider: await cloudflareProviderFromWorld($`cf-provider-${name}`, world),
+      provider: actor,
     };
 
     const bucket = new cloudflare.R2Bucket(

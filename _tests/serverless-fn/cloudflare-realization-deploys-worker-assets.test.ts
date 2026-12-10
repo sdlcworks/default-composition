@@ -10,6 +10,8 @@ import {
   resetCaptured,
 } from "./load-serverless-fn";
 
+const ACTOR = { actor: "cloudflare" };
+
 const ENTRY_SOURCE =
   "import { chunk } from './chunks/a.js'; export default { fetch: () => new Response(chunk) };";
 const CHUNK_SOURCE = "export const chunk = 'ssr';";
@@ -120,7 +122,8 @@ function provisionCtx(
     },
     state: {},
     buildArtifacts,
-    getCredentials: () => credentials,
+    provider: credentials,
+    actor: ACTOR,
   };
 }
 
