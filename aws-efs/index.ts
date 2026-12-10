@@ -1,5 +1,4 @@
 import awsDeclaration from "../providers/aws";
-import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 import { z } from "zod";
 
@@ -358,12 +357,9 @@ component.implement(awsDeclaration, {
     clientSecurityGroupIds: {},
   },
 
-  pulumi: async ({ $, inputs, state, provider: world }) => {
-    const provider = await awsProviderFromWorld($`aws-provider`, world);
+  pulumi: async ({ $, inputs, state, actor }) => {
     const config = inputs as Config;
-    const awsOpts: pulumi.CustomResourceOptions = provider
-      ? { provider }
-      : {};
+    const awsOpts: pulumi.CustomResourceOptions = { provider: actor };
     const consumers = resolveConsumers(config.consumers);
     const consumerFingerprints = (state.consumerFingerprints ?? {}) as Record<string, string>;
 

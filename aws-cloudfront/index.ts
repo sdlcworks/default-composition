@@ -1,5 +1,4 @@
 import awsDeclaration from "../providers/aws";
-import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 import { z } from "zod";
 
@@ -229,11 +228,8 @@ const component = new InfraComponent({
 });
 
 component.implement(awsDeclaration, {
-  pulumi: async ({ $, inputs, provider: world }) => {
-    const provider = await awsProviderFromWorld($`aws-provider`, world);
-    const awsOpts: pulumi.CustomResourceOptions = provider
-      ? { provider }
-      : {};
+  pulumi: async ({ $, inputs, actor }) => {
+    const awsOpts: pulumi.CustomResourceOptions = { provider: actor };
     const config = inputs as Config;
 
     const s3Origins = config.origins.filter((origin) => origin.type === "s3");

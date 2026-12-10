@@ -2,7 +2,6 @@ import hetznerDeclaration from "../providers/hetzner";
 import gcloudDeclaration from "../providers/gcloud";
 import awsDeclaration from "../providers/aws";
 import { hetznerProviderFromWorld } from "../_internal/hetzner-provider";
-import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 /**
  * vm -- Unified multi-provider VM infrastructure component.
@@ -1145,9 +1144,8 @@ component.implement(awsDeclaration, {
   initialState: {},
 
   pulumi: async (ctx) => {
-    const { $, state, provider: world } = ctx;
+    const { $, state, actor } = ctx;
     const config = ctx.inputs as unknown as z.infer<typeof ConfigSchema>;
-    const provider = await awsProviderFromWorld($`aws-provider`, world);
     // Common fields
     const instanceType = config.machineSize;
     const availabilityZone = config.region;
@@ -1175,7 +1173,7 @@ component.implement(awsDeclaration, {
     const enableSsmAccess = config.enableSsmAccess;
     const allowStoppingForUpdate = config.allowStoppingForUpdate;
 
-    const awsOpts: pulumi.CustomResourceOptions = { provider };
+    const awsOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     // ---- Cross-field validation ----
 

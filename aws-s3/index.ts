@@ -1,5 +1,4 @@
 import awsDeclaration from "../providers/aws";
-import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 import { z } from "zod";
 
@@ -114,8 +113,7 @@ component.implement(awsDeclaration, {
     regionalDomainName: "",
   },
 
-  pulumi: async ({ $, inputs, state, provider: world }) => {
-    const provider = await awsProviderFromWorld($`aws-provider`, world);
+  pulumi: async ({ $, inputs, state, actor }) => {
     const {
       versioning,
       forceDestroy,
@@ -125,7 +123,7 @@ component.implement(awsDeclaration, {
       labels,
     } = inputs as Config;
 
-    const awsOpts: pulumi.CustomResourceOptions = { provider };
+    const awsOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     const bucket = new aws.s3.Bucket(
       $`s3`,

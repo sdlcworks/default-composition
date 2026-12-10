@@ -1,5 +1,4 @@
 import awsDeclaration from "../providers/aws";
-import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 import { z } from "zod";
 
@@ -284,12 +283,9 @@ component.implement(awsDeclaration, {
     allocations: {},
   },
 
-  pulumi: async ({ $, inputs, state, provider: world }) => {
-    const provider = await awsProviderFromWorld($`aws-provider`, world);
+  pulumi: async ({ $, inputs, state, actor }) => {
     const { tables } = inputs as Config;
-    const awsOpts: pulumi.CustomResourceOptions = provider
-      ? { provider }
-      : {};
+    const awsOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     const region = aws.getRegionOutput({}, awsOpts).name;
     const tableNames: Record<string, pulumi.Output<string>> = {};

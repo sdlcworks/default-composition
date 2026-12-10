@@ -146,6 +146,8 @@ export const namingTag = ((
   ...values: unknown[]
 ): string => String.raw({ raw: strings }, ...values)) as any;
 
+const ACTOR = { actor: "aws" };
+
 export function pulumiCtx(inputs: unknown, state: Record<string, any>) {
   return {
     $: namingTag,
@@ -154,6 +156,7 @@ export function pulumiCtx(inputs: unknown, state: Record<string, any>) {
     state,
     buildArtifacts: {},
     envStore: {},
-    getCredentials: () => ({}),
+    provider: {},
+    actor: ACTOR,
   } as any;
 }

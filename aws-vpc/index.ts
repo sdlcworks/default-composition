@@ -1,5 +1,4 @@
 import awsDeclaration from "../providers/aws";
-import { awsProviderFromWorld } from "../_internal/aws-provider";
 
 import { z } from "zod";
 
@@ -246,8 +245,7 @@ component.implement(awsDeclaration, {
   }),
   initialState: {},
 
-  pulumi: async ({ $, inputs, state, provider: world }) => {
-    const awsProvider = await awsProviderFromWorld($`aws-provider`, world);
+  pulumi: async ({ $, inputs, state, actor }) => {
     const config = inputs as unknown as Config;
     const {
       cidrBlock,
@@ -285,9 +283,7 @@ component.implement(awsDeclaration, {
     }
 
     const tierCidrs = resolvedTierCidrs(cidrBlock, counts, subnetCidrs);
-    const awsOpts: pulumi.CustomResourceOptions = awsProvider
-      ? { provider: awsProvider }
-      : {};
+    const awsOpts: pulumi.CustomResourceOptions = { provider: actor };
 
     const availableZones = aws.getAvailabilityZonesOutput(
       {
